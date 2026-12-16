@@ -194,7 +194,7 @@ private slots:
         QSignalSpy capabilitiesChanged(&controller, &DeviceCenterController::capabilitiesChanged);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
         QVERIFY2(controller.lastError().isEmpty(), qPrintable(controller.lastError()));
-        QVERIFY(controller.connected());
+        QVERIFY(controller.isConnected());
         QVERIFY(controller.hasPeripheralManagement());
         QVERIFY(controller.hasSourceSwitch());
         QCOMPARE(controller.property("hasPeripheralManagement").toBool(), true);
@@ -260,7 +260,7 @@ private slots:
         service->connect(transport::DeviceAddress("11:22:33:44:55:66"), "WH-1000XM5");
         DeviceCenterController controller(nullptr, service);
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 2000);
-        QVERIFY(controller.connected());
+        QVERIFY(controller.isConnected());
         QVERIFY(!controller.hasPeripheralManagement());
         QVERIFY(!controller.hasSourceSwitch());
         QCOMPARE(controller.property("hasPeripheralManagement").toBool(), false);
