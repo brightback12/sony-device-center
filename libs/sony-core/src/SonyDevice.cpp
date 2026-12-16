@@ -71,6 +71,13 @@ std::string peripheralLabel(const protocol::PeripheralList& list, std::string_vi
     return std::string(address);
 }
 
+// Accepted includes in-progress: the headset reports the resulting connection
+// state through its next device-list notification (or a list GET).
+bool actionAccepted(const protocol::PeripheralActionResult& result) {
+    return result.outcome == protocol::PeripheralOutcome::Success ||
+           result.outcome == protocol::PeripheralOutcome::InProgress;
+}
+
 } // namespace
 
 SonyDevice::SonyDevice(
@@ -477,7 +484,7 @@ void SonyDevice::setAdaptiveVolume(bool enabled) {
 void SonyDevice::connectPeripheral(const std::string& address) {
     _ensurePeripheralManagement();
     const auto result = _protocol->connectPeripheral(address);
-    if (result.outcome != protocol::PeripheralOutcome::Success) {
+    if (!actionAccepted(result)) {
         throw SonyException(SonyErrorCode::InvalidResponse,
                             "Headphones reported an error while connecting the device");
     }
@@ -500,7 +507,7 @@ void SonyDevice::disconnectPeripheral(const std::string& address) {
             "Refusing to disconnect this PC \xE2\x80\x94 it would drop the app's control link");
     }
     const auto result = _protocol->disconnectPeripheral(address);
-    if (result.outcome != protocol::PeripheralOutcome::Success) {
+    if (!actionAccepted(result)) {
         throw SonyException(SonyErrorCode::InvalidResponse,
                             "Headphones reported an error while disconnecting the device");
     }
@@ -579,7 +586,7 @@ void SonyDevice::switchToPeripheral(const std::string& targetAddress, const std:
                       "Device switcher: disconnecting " + peripheralLabel(list, replaceMac) +
                           " (" + replaceMac + ") to make room for " + targetMac);
         const auto disconnected = _protocol->disconnectPeripheral(replaceMac);
-        if (disconnected.outcome != protocol::PeripheralOutcome::Success) {
+        if (!actionAccepted(disconnected)) {
             throw SonyException(SonyErrorCode::InvalidResponse,
                                 "Headphones reported an error while disconnecting the device");
         }
@@ -620,7 +627,7 @@ void SonyDevice::switchToPeripheral(const std::string& targetAddress, const std:
 
     Logger::debug(LogCategory::Device, "Device switcher: connecting " + targetMac);
     const auto connectedResult = _protocol->connectPeripheral(targetMac);
-    if (connectedResult.outcome != protocol::PeripheralOutcome::Success) {
+    if (!actionAccepted(connectedResult)) {
         throw SonyException(SonyErrorCode::InvalidResponse,
                             "Headphones reported an error while connecting the device");
     }

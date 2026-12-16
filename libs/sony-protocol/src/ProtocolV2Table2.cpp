@@ -27,14 +27,6 @@ constexpr uint32_t kUnknownClassOfDevice = 0xFFFFFF;
 
 constexpr size_t kAddressLength = 17;
 
-std::chrono::milliseconds remainingUntil(std::chrono::steady_clock::time_point deadline) {
-    const auto now = std::chrono::steady_clock::now();
-    if (now >= deadline) {
-        return std::chrono::milliseconds(0);
-    }
-    return std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-}
-
 std::optional<std::string> decodeAddress(const uint8_t* data, size_t size) {
     if (data == nullptr || size != kAddressLength) {
         return std::nullopt;
@@ -375,46 +367,40 @@ PeripheralActionResult ProtocolV2Table2::_setConnection(
     };
     payload.insert(payload.end(), normalizedAddress.begin(), normalizedAddress.end());
 
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(15000);
-    SonyFrame response = _session.sendAndAwaitResponse(
+    // One request/response exchange. A finished or "in progress" answer both
+    // mean the request was accepted; the headset reports the resulting state
+    // asynchronously in its device-list notification (0x39), which callers
+    // that need completion wait for. Waiting here for another 0x3D stalls for
+    // the full deadline on headsets that only push the list.
+    const SonyFrame response = _session.sendAndAwaitResponse(
         SonyFrame{ .type = DataType::DataMdrNo2, .payload = std::move(payload) },
         DataType::DataMdrNo2,
         kCommandNotifyExtendedParam,
         inquiredType,
-        remainingUntil(deadline));
+        std::chrono::milliseconds(15000));
 
-    while (true) {
-        const auto result = decodePeripheralActionResult(response.payload);
-        if (!result.has_value() ||
-            result->inquiredType != inquiredType ||
-            result->action != action) {
-            throw SonyException(SonyErrorCode::InvalidResponse,
-                                "Malformed peripheral action response");
-        }
-        if (result->address != normalizedAddress) {
-            throw SonyException(SonyErrorCode::InvalidResponse,
-                                "Peripheral action response address mismatch");
-        }
-        if (result->outcome == PeripheralOutcome::InProgress) {
-            response = _session.awaitFrame(
-                DataType::DataMdrNo2,
-                kCommandNotifyExtendedParam,
-                inquiredType,
-                remainingUntil(deadline));
-            continue;
-        }
-        if (result->outcome == PeripheralOutcome::Success) {
-            return *result;
-        }
-        const std::string verb = actionVerb(action);
-        if (result->outcome == PeripheralOutcome::Busy) {
-            throw SonyException(SonyErrorCode::InvalidResponse,
-                                "Headphones are busy while " + verb + " the device");
-        }
+    const auto result = decodePeripheralActionResult(response.payload);
+    if (!result.has_value() ||
+        result->inquiredType != inquiredType ||
+        result->action != action) {
         throw SonyException(SonyErrorCode::InvalidResponse,
-                            "Headphones reported an error while " + verb + " the device");
+                            "Malformed peripheral action response");
     }
+    if (result->address != normalizedAddress) {
+        throw SonyException(SonyErrorCode::InvalidResponse,
+                            "Peripheral action response address mismatch");
+    }
+    if (result->outcome == PeripheralOutcome::Success ||
+        result->outcome == PeripheralOutcome::InProgress) {
+        return *result;
+    }
+    const std::string verb = actionVerb(action);
+    if (result->outcome == PeripheralOutcome::Busy) {
+        throw SonyException(SonyErrorCode::InvalidResponse,
+                            "Headphones are busy while " + verb + " the device");
+    }
+    throw SonyException(SonyErrorCode::InvalidResponse,
+                        "Headphones reported an error while " + verb + " the device");
 }
 
 SourceSwitchResult ProtocolV2Table2::switchPlayback(const std::string& address) {

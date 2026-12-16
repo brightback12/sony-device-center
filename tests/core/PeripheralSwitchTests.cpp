@@ -740,13 +740,14 @@ TEST_CASE("switchToPeripheral waits for a freed multipoint slot before connectin
     // Initial list, the DISCONNECT result, and a first read-back that still
     // shows both slots occupied. A fast CONNECT used to run from this state,
     // leaving the firmware to evict a device of its own choosing (possibly
-    // this PC, which also drops the control link).
+    // this PC, which also drops the control link). DISCONNECT answers
+    // "in progress"; completion arrives in the list, not another 0x3D.
     transport->queueReply({listReply(fullDevices(), 1)});
-    transport->queueReply({actionReply(PeripheralAction::Disconnect, 0x00, kLaptop)});
+    transport->queueReply({actionReply(PeripheralAction::Disconnect, 0x02, kLaptop)});
     transport->queueReply({listReply(fullDevices(), 1)});
 
     SECTION("a headset list push wakes the wait") {
-        transport->queueReply({actionReply(PeripheralAction::Connect, 0x10, kTablet)});
+        transport->queueReply({actionReply(PeripheralAction::Connect, 0x12, kTablet)});
         transport->queueReply({listReply(afterConnect, 1)});
         transport->queueReply({sourceSwitchReply(0x00, kTablet)});
         transport->queueReply({listReply(afterConnect, 2)});
@@ -786,7 +787,7 @@ TEST_CASE("switchToPeripheral waits for a freed multipoint slot before connectin
 
     SECTION("a periodic list GET catches a missed push") {
         transport->queueReply({listReply(afterDisconnect, 1)});
-        transport->queueReply({actionReply(PeripheralAction::Connect, 0x10, kTablet)});
+        transport->queueReply({actionReply(PeripheralAction::Connect, 0x12, kTablet)});
         transport->queueReply({listReply(afterConnect, 1)});
         transport->queueReply({sourceSwitchReply(0x00, kTablet)});
         transport->queueReply({listReply(afterConnect, 2)});

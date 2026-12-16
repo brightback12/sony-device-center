@@ -511,19 +511,21 @@ TEST_CASE("ProtocolV2Table2: rejects unsupported or malformed initialization", "
     }
 }
 
-TEST_CASE("ProtocolV2Table2: connects with in-progress then terminal result", "[protocol][table2]") {
+TEST_CASE("ProtocolV2Table2: accepts an in-progress connect result without a terminal action frame",
+          "[protocol][table2]") {
     Table2Fixture fixture;
     fixture.initializeWith({ { 0x31, 0x01 }, { 0x32, 0x02 } });
 
+    // The headset may follow this with only a device-list notification (0x39)
+    // when the connection finishes; no second 0x3D is guaranteed.
     fixture.fake.queueReply({
         ackFrame(0),
         t2Frame(0, makeActionPayload(0x02, 0x01, 0x12)),
-        t2Frame(1, makeActionPayload(0x02, 0x01, 0x10)),
     });
 
     const auto result = fixture.table2.connectDevice("aa:bb:cc:dd:ee:ff");
-    CHECK(result.rawResult == 0x10);
-    CHECK(result.outcome == PeripheralOutcome::Success);
+    CHECK(result.rawResult == 0x12);
+    CHECK(result.outcome == PeripheralOutcome::InProgress);
     CHECK(result.action == PeripheralAction::Connect);
     CHECK(result.inquiredType == 0x02);
     CHECK(result.address == kMacA);
