@@ -82,8 +82,7 @@ public:
         frame.payload = std::move(payload);
         {
             std::lock_guard lock(_sequenceMutex);
-            auto& next = _nextSequence[type == DataType::DataMdrNo2 ? 1 : 0];
-            frame.sequence = static_cast<uint8_t>(next++);
+            frame.sequence = static_cast<uint8_t>((_nextSequence++) & 1);
         }
         queueIncoming(FrameCodec::encode(frame));
     }
@@ -139,8 +138,7 @@ public:
                              .payload = {}});
             for (auto frame : reply) {
                 if (frame.type == DataType::DataMdr || frame.type == DataType::DataMdrNo2) {
-                    auto& next = _nextSequence[frame.type == DataType::DataMdrNo2 ? 1 : 0];
-                    frame.sequence = static_cast<uint8_t>(next++);
+                    frame.sequence = static_cast<uint8_t>((_nextSequence++) & 1);
                 }
                 append(frame);
             }
@@ -155,7 +153,7 @@ private:
     std::mutex _replyMutex;
     std::deque<std::vector<SonyFrame>> _replies;
     std::mutex _sequenceMutex;
-    unsigned _nextSequence[2]{0, 0};
+    unsigned _nextSequence{0};
 };
 
 std::vector<PeripheralDevice> fullDevices() {

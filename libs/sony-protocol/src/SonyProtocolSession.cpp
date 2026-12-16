@@ -60,9 +60,7 @@ void SonyProtocolSession::start() {
     {
         std::lock_guard lock(_sessionMtx);
         _streamBuffer.clear();
-        for (auto& lastSeen : _lastSeenDataSeq) {
-            lastSeen.reset();
-        }
+        _lastSeenDataSeq.reset();
         _unmatchedFrames.clear();
         _hasAck = false;
         _pendingRequest.reset();
@@ -80,9 +78,7 @@ void SonyProtocolSession::disconnect() noexcept {
     {
         std::lock_guard lock(_sessionMtx);
         _streamBuffer.clear();
-        for (auto& lastSeen : _lastSeenDataSeq) {
-            lastSeen.reset();
-        }
+        _lastSeenDataSeq.reset();
         _unmatchedFrames.clear();
         _pendingRequest.reset();
         _hasAck = false;
@@ -245,16 +241,15 @@ void SonyProtocolSession::_handleDecodedFrame(const SonyFrame& frame) {
             // Transport might have dropped
         }
 
-        // Check duplicate frame, separately per data frame type
+        // Check duplicate frame across both data frame types (the headset
+        // alternates one shared 1-bit sequence across DataMdr and DataMdrNo2).
         bool isDuplicate = false;
         {
             std::lock_guard lock(_sessionMtx);
-            const size_t typeSlot = frame.type == DataType::DataMdrNo2 ? 1 : 0;
-            auto& lastSeen = _lastSeenDataSeq[typeSlot];
-            if (lastSeen.has_value() && *lastSeen == frame.sequence) {
+            if (_lastSeenDataSeq.has_value() && *_lastSeenDataSeq == frame.sequence) {
                 isDuplicate = true;
             } else {
-                lastSeen = frame.sequence;
+                _lastSeenDataSeq = frame.sequence;
             }
         }
         if (isDuplicate) {

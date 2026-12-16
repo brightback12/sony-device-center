@@ -132,8 +132,10 @@ private:
 
     std::vector<NotificationCallback> _notificationCallbacks;
 
-    // Last seen incoming sequence per data frame type (DataMdr, DataMdrNo2).
-    std::array<std::optional<uint8_t>, 2> _lastSeenDataSeq;
+    // Last seen incoming data-frame sequence (shared across DataMdr and
+    // DataMdrNo2 because the headset uses one 1-bit sequence counter on the
+    // single RFCOMM link).
+    std::optional<uint8_t> _lastSeenDataSeq;
 };
 
 } // namespace sony::protocol

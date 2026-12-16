@@ -841,12 +841,12 @@ TEST_CASE("ProtocolV2: initDevice reads Table 2 flag and populates capabilities"
         t1Frame(1, { 0x01, 0x00, 0x03, 0x00, 0x20, 0x02, 0x00, 0x00 }),
     });
     fake.queueReply({
-        ackFrame(0),
-        t2Frame(1, makeSupportFunctionsPayload({ { 0x31, 0x01 }, { 0x32, 0x02 } })),
+        ackFrame(1),
+        t2Frame(0, makeSupportFunctionsPayload({ { 0x31, 0x01 }, { 0x32, 0x02 } })),
     });
     fake.queueReply({
         ackFrame(0),
-        t2Frame(0, makeListPayload(
+        t2Frame(1, makeListPayload(
             0x37, 0x02, { { kMacA, 1, 0x2E410C, "Work PC" } }, 0x01)),
     });
 
@@ -1084,4 +1084,55 @@ TEST_CASE("ProtocolV2Table2: ignores stale buffered and late out-of-order 0x3D /
         REQUIRE(second.devices.size() == 1);
         CHECK(second.devices[0].name == "Fresh");
     }
+}
+
+TEST_CASE("SonyProtocolSession: interleaved DataMdr and DataMdrNo2 sharing one 1-bit sequence are not dropped",
+          "[protocol][session][table2]") {
+    ReplyingFakeTransport fake;
+    SonyProtocolSession session(&fake);
+    session.connect(kMacA);
+
+    // Headset uses a single alternating 1-bit sequence across 0x0C and 0x0E:
+    //   1. Table 1 (0x0C) seq=0 -> handshake / battery
+    //   2. Table 2 (0x0E) seq=1 -> peripheral list (0x37)
+    //   3. Table 1 (0x0C) seq=0 -> noise control (0x67)
+    // Per-type duplicate tracking wrongly dropped frame #3 as a duplicate of #1.
+    fake.queueReply({
+        ackFrame(0),
+        SonyFrame{ .type = DataType::DataMdr, .sequence = 0, .payload = { 0x23, 0x00, 0x54, 0x00 } },
+    });
+    const SonyFrame bat = session.sendAndAwaitResponse(
+        SonyFrame{ .type = DataType::DataMdr, .payload = { 0x22, 0x00 } },
+        DataType::DataMdr,
+        0x23,
+        0x00,
+        std::chrono::milliseconds(500));
+    REQUIRE(bat.payload.size() == 4);
+    CHECK(bat.payload[2] == 0x54);
+
+    fake.queueReply({
+        ackFrame(1),
+        t2Frame(1, { 0x37, 0x02, 0x00, 0x00 }),
+    });
+    const SonyFrame list = session.sendAndAwaitResponse(
+        SonyFrame{ .type = DataType::DataMdrNo2, .payload = { 0x36, 0x02 } },
+        DataType::DataMdrNo2,
+        0x37,
+        0x02,
+        std::chrono::milliseconds(500));
+    REQUIRE(list.payload.size() == 4);
+    CHECK(list.payload[0] == 0x37);
+
+    fake.queueReply({
+        ackFrame(0),
+        SonyFrame{ .type = DataType::DataMdr, .sequence = 0, .payload = { 0x67, 0x17, 0x01, 0x01, 0x00, 0x00, 0x0a } },
+    });
+    const SonyFrame nc = session.sendAndAwaitResponse(
+        SonyFrame{ .type = DataType::DataMdr, .payload = { 0x66, 0x17 } },
+        DataType::DataMdr,
+        0x67,
+        0x17,
+        std::chrono::milliseconds(500));
+    REQUIRE(nc.payload.size() == 7);
+    CHECK(nc.payload[0] == 0x67);
 }

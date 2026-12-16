@@ -110,8 +110,7 @@ private:
 
     void _queueData(SonyFrame frame) {
         std::lock_guard lock(_probeMutex);
-        auto& next = _nextSequence[frame.type == DataType::DataMdrNo2 ? 1 : 0];
-        frame.sequence = static_cast<uint8_t>(next++);
+        frame.sequence = static_cast<uint8_t>((_nextSequence++) & 1);
         queueIncoming(FrameCodec::encode(frame));
     }
 
@@ -167,7 +166,7 @@ private:
     Handshake _handshake;
     mutable std::mutex _probeMutex;
     std::vector<std::vector<uint8_t>> _table2Payloads;
-    unsigned _nextSequence[2]{0, 0};
+    unsigned _nextSequence{0};
 };
 
 const auto expectUnsupported = [](auto&& call) {
