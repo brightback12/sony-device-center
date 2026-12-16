@@ -7,6 +7,10 @@
 #include "sony/protocol/SonyProtocolSession.h"
 #include "sony/transport/ITransport.h"
 
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -85,6 +89,19 @@ private:
     // Blocking Table 2 list read with bounded retries; callers must not hold
     // _stateMutex. Throws the last SonyException when every attempt fails.
     protocol::PeripheralList _fetchPeripheralList(int attempts);
+    // One GET for the action flow that tolerates a transient timeout (the
+    // headset can be busy while links are coming up or going down); returns
+    // false when the read failed but the connection is still usable.
+    bool _refreshPeripheralListBestEffort();
+    // Blocks until the stored list satisfies `done`, waking on headset 0x39
+    // pushes and falling back to a periodic GET while the headset is silent.
+    // Returns false when `timeout` expires first. Throws Disconnected or
+    // Unsupported from the protocol.
+    bool _waitForPeripheralList(
+        const std::function<bool(const protocol::PeripheralList&)>& done,
+        std::chrono::milliseconds timeout);
+    // Snapshot of the stored Table 2 list, safe to call from the action thread.
+    protocol::PeripheralList _peripheralListSnapshot() const;
     // Stores a fetched list and dispatches PeripheralListChanged and
     // DeviceStateChanged. Never holds _stateMutex across protocol calls.
     void _storePeripheralList(const protocol::PeripheralList& list);
@@ -107,6 +124,11 @@ private:
     // Inquired type of the last Table 2 list (0x00/0x02), used to rebuild
     // PeripheralListChanged from notifications. Guarded by _stateMutex.
     uint8_t _peripheralInquiredType{0};
+    // Bumped on every stored list (GET response or 0x39 push); wakes
+    // _waitForPeripheralList so it can react to the headset's own updates
+    // without polling immediately. Guarded by _stateMutex.
+    std::uint64_t _peripheralRevision{0};
+    std::condition_variable_any _peripheralCv;
     protocol::DeviceEventDispatcher _dispatcher;
 };
 

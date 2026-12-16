@@ -5,6 +5,7 @@
 #include "sony/transport/Logger.h"
 #include "sony/transport/PlatformTransport.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <stdexcept>
@@ -16,12 +17,18 @@ namespace sony::core {
 namespace {
 
 // Bounded waits used around Table 2 actions. The protocol itself already waits
-// for the terminal 0x3D result; these only cover list read-back and the brief
-// race between a fresh CONNECT and the first source-switch attempt.
+// for the terminal 0x3D result; these cover the headset's own state machine
+// after an action (slot teardown, new ACL, A2DP readiness).
 constexpr int kListFetchAttempts = 3;
-constexpr int kReplacePollAttempts = 6;
 constexpr auto kListFetchDelay = std::chrono::milliseconds(300);
-constexpr auto kReplacePollDelay = std::chrono::milliseconds(300);
+// A full-slot replacement must never issue CONNECT while the old device still
+// occupies its slot: the firmware would then pick a victim itself, and it can
+// choose this computer (which also drops the control link). Give the ACL
+// teardown several seconds, driven by 0x39 pushes with a polling fallback.
+constexpr auto kSlotReleaseTimeout = std::chrono::seconds(10);
+constexpr auto kConnectConfirmTimeout = std::chrono::seconds(10);
+constexpr auto kPlaybackConfirmTimeout = std::chrono::seconds(2);
+constexpr auto kPeripheralPollInterval = std::chrono::milliseconds(400);
 constexpr auto kSourceSwitchRetryDelay = std::chrono::milliseconds(500);
 
 std::string upper(std::string_view text) {
@@ -46,6 +53,22 @@ const protocol::PeripheralDevice* findPeripheral(
 bool isLocalAdapter(std::string_view address) {
     const std::string local = transport::localAdapterAddress();
     return !local.empty() && sameAddress(local, address);
+}
+
+unsigned connectedSlots(const protocol::PeripheralList& list) {
+    unsigned count = 0;
+    for (const auto& device : list.devices) {
+        if (device.slot != 0) ++count;
+    }
+    return count;
+}
+
+std::string peripheralLabel(const protocol::PeripheralList& list, std::string_view address) {
+    if (const auto* device = findPeripheral(list, address);
+        device && !device->name.empty()) {
+        return device->name;
+    }
+    return std::string(address);
 }
 
 } // namespace
@@ -164,6 +187,8 @@ void SonyDevice::disconnect() noexcept {
         .connected = false,
         .deviceAddress = ""
     });
+    // Wake the peripheral waiters so they can observe the dropped session.
+    _peripheralCv.notify_all();
 }
 
 bool SonyDevice::isConnected() const noexcept {
@@ -229,6 +254,8 @@ void SonyDevice::_onNotification(const protocol::SonyFrame& frame) {
             std::lock_guard lock(_stateMutex);
             if (!_dispatcher.parseNotification(frame, _state)) return;
             _markSuccess("peripherals");
+            ++_peripheralRevision;
+            _peripheralCv.notify_all();
             list.devices = _state.peripherals;
             list.playbackRightSlot = _state.playbackRightSlot;
             list.inquiredType = _peripheralInquiredType;
@@ -454,7 +481,16 @@ void SonyDevice::connectPeripheral(const std::string& address) {
         throw SonyException(SonyErrorCode::InvalidResponse,
                             "Headphones reported an error while connecting the device");
     }
-    _storePeripheralList(_fetchPeripheralList(kListFetchAttempts));
+    _refreshPeripheralListBestEffort();
+    const std::string targetMac = result.address;
+    const bool confirmed = _waitForPeripheralList([&](const protocol::PeripheralList& list) {
+        const auto* device = findPeripheral(list, targetMac);
+        return device && device->slot != 0;
+    }, kConnectConfirmTimeout);
+    if (!confirmed) {
+        throw SonyException(SonyErrorCode::InvalidResponse,
+                            "Headphones did not confirm connecting " + targetMac);
+    }
 }
 
 void SonyDevice::disconnectPeripheral(const std::string& address) {
@@ -468,7 +504,16 @@ void SonyDevice::disconnectPeripheral(const std::string& address) {
         throw SonyException(SonyErrorCode::InvalidResponse,
                             "Headphones reported an error while disconnecting the device");
     }
-    _storePeripheralList(_fetchPeripheralList(kListFetchAttempts));
+    _refreshPeripheralListBestEffort();
+    const std::string targetMac = result.address;
+    const bool confirmed = _waitForPeripheralList([&](const protocol::PeripheralList& list) {
+        const auto* device = findPeripheral(list, targetMac);
+        return !device || device->slot == 0;
+    }, kSlotReleaseTimeout);
+    if (!confirmed) {
+        throw SonyException(SonyErrorCode::InvalidResponse,
+                            "Headphones did not confirm disconnecting " + targetMac);
+    }
 }
 
 void SonyDevice::switchPeripheralPlayback(const std::string& address) {
@@ -498,12 +543,7 @@ void SonyDevice::switchToPeripheral(const std::string& targetAddress, const std:
         return;
     }
 
-    unsigned connected = 0;
-    for (const auto& device : list.devices) {
-        if (device.slot != 0) ++connected;
-    }
-
-    if (connected >= 2) {
+    if (connectedSlots(list) >= 2) {
         std::string replaceMac;
         if (!replaceAddress.empty()) {
             const auto* chosen = findPeripheral(list, replaceAddress);
@@ -535,47 +575,76 @@ void SonyDevice::switchToPeripheral(const std::string& targetAddress, const std:
                 "Refusing to disconnect this PC \xE2\x80\x94 it would drop the app's control link");
         }
 
+        Logger::debug(LogCategory::Device,
+                      "Device switcher: disconnecting " + peripheralLabel(list, replaceMac) +
+                          " (" + replaceMac + ") to make room for " + targetMac);
         const auto disconnected = _protocol->disconnectPeripheral(replaceMac);
         if (disconnected.outcome != protocol::PeripheralOutcome::Success) {
             throw SonyException(SonyErrorCode::InvalidResponse,
                                 "Headphones reported an error while disconnecting the device");
         }
 
-        // Bounded poll until the list drops the evicted device. The disconnect
-        // result was terminal, so a list that is merely slow to update after
-        // all attempts does not abort the switch; a list that cannot be read at
-        // all does (the last read error is rethrown).
-        for (int attempt = 0; attempt < kReplacePollAttempts; ++attempt) {
-            bool refreshed = false;
-            try {
-                list = _protocol->getPeripheralDevices();
-                _storePeripheralList(list);
-                refreshed = true;
-            } catch (const SonyException& ex) {
-                if (ex.code() == SonyErrorCode::Disconnected ||
-                    ex.code() == SonyErrorCode::Unsupported ||
-                    attempt + 1 == kReplacePollAttempts) {
-                    throw;
-                }
-            }
-            if (refreshed) {
-                const auto* still = findPeripheral(list, replaceMac);
-                if (!still || still->slot == 0) break;
-            }
-            if (attempt + 1 < kReplacePollAttempts) {
-                std::this_thread::sleep_for(kReplacePollDelay);
-            }
+        // The DISCONNECT result is terminal for that request, not proof that
+        // the link is down. CONNECT must wait for the headset's list to show a
+        // free slot; otherwise the firmware picks a victim itself, and it can
+        // pick this computer (which also drops the app's control link).
+        _refreshPeripheralListBestEffort();
+        const auto waitStart = std::chrono::steady_clock::now();
+        const bool slotFreed = _waitForPeripheralList(
+            [&](const protocol::PeripheralList& current) {
+                const auto* old = findPeripheral(current, replaceMac);
+                return connectedSlots(current) < 2 && (!old || old->slot == 0);
+            },
+            kSlotReleaseTimeout);
+        if (!slotFreed) {
+            throw SonyException(
+                SonyErrorCode::InvalidResponse,
+                "Headphones did not finish disconnecting " + peripheralLabel(list, replaceMac) +
+                    "; both slots are still in use, so no new device was connected");
         }
+        Logger::debug(
+            LogCategory::Device,
+            "Device switcher: slot freed after " +
+                std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                   std::chrono::steady_clock::now() - waitStart)
+                                   .count()) +
+                " ms");
     }
 
+    // Never ask the firmware to connect into a full pair.
+    list = _peripheralListSnapshot();
+    if (connectedSlots(list) >= 2) {
+        throw SonyException(SonyErrorCode::InvalidResponse,
+                            "Both slots are in use; choose which device to disconnect");
+    }
+
+    Logger::debug(LogCategory::Device, "Device switcher: connecting " + targetMac);
     const auto connectedResult = _protocol->connectPeripheral(targetMac);
     if (connectedResult.outcome != protocol::PeripheralOutcome::Success) {
         throw SonyException(SonyErrorCode::InvalidResponse,
                             "Headphones reported an error while connecting the device");
     }
-    list = _fetchPeripheralList(kListFetchAttempts);
-    _storePeripheralList(list);
+    _refreshPeripheralListBestEffort();
+    const auto connectStart = std::chrono::steady_clock::now();
+    const bool targetConnected = _waitForPeripheralList(
+        [&](const protocol::PeripheralList& current) {
+            const auto* device = findPeripheral(current, targetMac);
+            return device && device->slot != 0;
+        },
+        kConnectConfirmTimeout);
+    if (!targetConnected) {
+        throw SonyException(SonyErrorCode::InvalidResponse,
+                            "Headphones did not confirm connecting " + targetMac);
+    }
+    Logger::debug(
+        LogCategory::Device,
+        "Device switcher: target connected after " +
+            std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now() - connectStart)
+                               .count()) +
+            " ms");
 
+    list = _peripheralListSnapshot();
     const auto* connectedTarget = findPeripheral(list, targetMac);
     if (_capabilities.sourceSwitch && connectedTarget && connectedTarget->slot != 0 &&
         connectedTarget->slot != list.playbackRightSlot) {
@@ -627,10 +696,84 @@ void SonyDevice::_storePeripheralList(const protocol::PeripheralList& list) {
         _state.peripheralListLoaded = true;
         _peripheralInquiredType = list.inquiredType;
         _markSuccess("peripherals");
+        ++_peripheralRevision;
+        _peripheralCv.notify_all();
         updated = std::make_shared<const protocol::DeviceState>(_state);
     }
     _dispatcher.dispatch(protocol::PeripheralListChanged{list});
     _dispatcher.dispatch(protocol::DeviceStateChanged{std::move(updated)});
+}
+
+protocol::PeripheralList SonyDevice::_peripheralListSnapshot() const {
+    protocol::PeripheralList list;
+    std::lock_guard lock(_stateMutex);
+    list.devices = _state.peripherals;
+    list.playbackRightSlot = _state.playbackRightSlot;
+    list.inquiredType = _peripheralInquiredType;
+    return list;
+}
+
+bool SonyDevice::_refreshPeripheralListBestEffort() {
+    try {
+        _storePeripheralList(_protocol->getPeripheralDevices());
+        return true;
+    } catch (const SonyException& ex) {
+        if (ex.code() == SonyErrorCode::Disconnected ||
+            ex.code() == SonyErrorCode::Unsupported) {
+            throw;
+        }
+        _markError("peripherals", ex);
+        Logger::debug(LogCategory::Device,
+                      "Peripheral list read failed during an action: " + std::string(ex.what()));
+        return false;
+    }
+}
+
+bool SonyDevice::_waitForPeripheralList(
+    const std::function<bool(const protocol::PeripheralList&)>& done,
+    std::chrono::milliseconds timeout) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    auto nextPoll = std::chrono::steady_clock::now() + kPeripheralPollInterval;
+
+    for (;;) {
+        if (!isConnected() || !_protocol) {
+            throw SonyException(SonyErrorCode::Disconnected,
+                                "Transport disconnected while waiting for the headset");
+        }
+        std::uint64_t seen = 0;
+        {
+            std::lock_guard lock(_stateMutex);
+            seen = _peripheralRevision;
+        }
+        if (done(_peripheralListSnapshot())) return true;
+
+        auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) return false;
+
+        if (now >= nextPoll) {
+            try {
+                _storePeripheralList(_protocol->getPeripheralDevices());
+            } catch (const SonyException& ex) {
+                if (ex.code() == SonyErrorCode::Disconnected ||
+                    ex.code() == SonyErrorCode::Unsupported) {
+                    throw;
+                }
+                _markError("peripherals", ex);
+                Logger::debug(LogCategory::Device,
+                              "Peripheral list poll failed: " + std::string(ex.what()));
+            }
+            if (done(_peripheralListSnapshot())) return true;
+            now = std::chrono::steady_clock::now();
+            nextPoll = now + kPeripheralPollInterval;
+            if (now >= deadline) return false;
+        }
+
+        const auto wakeAt = std::min(deadline, nextPoll);
+        std::unique_lock lock(_stateMutex);
+        _peripheralCv.wait_until(lock, wakeAt, [this, seen] {
+            return _peripheralRevision != seen;
+        });
+    }
 }
 
 void SonyDevice::_switchPlaybackWithRetry(const std::string& address) {
@@ -641,24 +784,40 @@ void SonyDevice::_switchPlaybackWithRetry(const std::string& address) {
                 throw SonyException(SonyErrorCode::InvalidResponse,
                                     "Headphones refused to switch audio playback");
             }
-            const auto list = _fetchPeripheralList(kListFetchAttempts);
-            _storePeripheralList(list);
-            const auto* device = findPeripheral(list, address);
-            if (device && device->slot != 0 && list.playbackRightSlot == device->slot) return;
-            // The headset accepted the request but the list read-back does not
-            // (yet) name the target as the playback owner; allow one retry.
-            if (attempt >= 2) {
-                throw SonyException(SonyErrorCode::InvalidResponse,
-                                    "Headphones did not confirm the audio playback switch");
-            }
         } catch (const SonyException& ex) {
-            // An A2DP-not-connected result or a mismatched 0x3D read-back is
-            // reported as InvalidResponse and can race the audio link that the
+            // An A2DP-not-connected result can race the audio link that the
             // preceding CONNECT just brought up; retry once, then rethrow.
             if (attempt >= 2 || ex.code() != SonyErrorCode::InvalidResponse) throw;
             Logger::debug(LogCategory::Device,
                           "switchPeripheralPlayback retrying after: " + std::string(ex.what()));
+            std::this_thread::sleep_for(kSourceSwitchRetryDelay);
+            continue;
         }
+
+        _refreshPeripheralListBestEffort();
+        const bool confirmed = _waitForPeripheralList(
+            [&](const protocol::PeripheralList& list) {
+                const auto* device = findPeripheral(list, address);
+                return device && device->slot != 0 && list.playbackRightSlot == device->slot;
+            },
+            kPlaybackConfirmTimeout);
+        if (confirmed) return;
+
+        // The headset accepted the request but its list has not (yet) named
+        // the target as the playback owner. Allow one retry; a list that is
+        // merely lagging gets time to arrive before the request is repeated.
+        const auto list = _peripheralListSnapshot();
+        const auto* device = findPeripheral(list, address);
+        if (!device || device->slot == 0) {
+            throw SonyException(SonyErrorCode::InvalidResponse,
+                                "The target device is no longer connected");
+        }
+        if (attempt >= 2) {
+            throw SonyException(SonyErrorCode::InvalidResponse,
+                                "Headphones did not confirm the audio playback switch");
+        }
+        Logger::debug(LogCategory::Device,
+                      "switchPeripheralPlayback list read-back did not show the target playing; retrying");
         std::this_thread::sleep_for(kSourceSwitchRetryDelay);
     }
 }

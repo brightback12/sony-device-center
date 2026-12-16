@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <initializer_list>
 #include <memory>
 #include <mutex>
@@ -720,6 +721,93 @@ TEST_CASE("peripheralSwitch swaps a full pair with disconnect, connect and sourc
     CHECK(requests[4] == std::vector<uint8_t>{0x36, 0x02});
     CHECK(requests[5] == withAddress({0x3C, 0x01}, kTablet));
     CHECK(requests[6] == std::vector<uint8_t>{0x36, 0x02});
+}
+
+TEST_CASE("switchToPeripheral waits for a freed multipoint slot before connecting",
+          "[core][peripheral][device]") {
+    auto transport = std::make_shared<ScriptedTransport>();
+    queueConnectReplies(*transport, fullDevices(), 1);
+    SonyDevice dev(transport, SonyProtocolVersion::V1);
+    dev.connect(DeviceAddress("11:22:33:44:55:66"), kHeadphones);
+    REQUIRE(dev.capabilities().peripheralManagement);
+    transport->clearRequests();
+
+    auto afterDisconnect = fullDevices();
+    afterDisconnect[1].slot = 0;
+    auto afterConnect = afterDisconnect;
+    afterConnect[2].slot = 2;
+
+    // Initial list, the DISCONNECT result, and a first read-back that still
+    // shows both slots occupied. A fast CONNECT used to run from this state,
+    // leaving the firmware to evict a device of its own choosing (possibly
+    // this PC, which also drops the control link).
+    transport->queueReply({listReply(fullDevices(), 1)});
+    transport->queueReply({actionReply(PeripheralAction::Disconnect, 0x00, kLaptop)});
+    transport->queueReply({listReply(fullDevices(), 1)});
+
+    SECTION("a headset list push wakes the wait") {
+        transport->queueReply({actionReply(PeripheralAction::Connect, 0x10, kTablet)});
+        transport->queueReply({listReply(afterConnect, 1)});
+        transport->queueReply({sourceSwitchReply(0x00, kTablet)});
+        transport->queueReply({listReply(afterConnect, 2)});
+
+        std::exception_ptr failure;
+        std::thread worker([&] {
+            try {
+                dev.switchToPeripheral(kTablet, kLaptop);
+            } catch (...) {
+                failure = std::current_exception();
+            }
+        });
+        CHECK(waitFor([&] {
+            return transport->payloads(DataType::DataMdrNo2).size() >= 3;
+        }));
+        // Let the first read-back reply (still showing the old device) reach
+        // the list state, then verify CONNECT is held back until the push.
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        CHECK(transport->payloads(DataType::DataMdrNo2).size() == 3);
+        transport->pushNotification(listPayload(0x39, afterDisconnect, 1));
+        worker.join();
+        if (failure) std::rethrow_exception(failure);
+
+        const auto requests = transport->payloads(DataType::DataMdrNo2);
+        REQUIRE(requests.size() == 7);
+        CHECK(requests[0] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(requests[1] == withAddress({0x3C, 0x02, 0x00}, kLaptop));
+        CHECK(requests[2] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(requests[3] == withAddress({0x3C, 0x02, 0x01}, kTablet));
+        CHECK(requests[4] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(requests[5] == withAddress({0x3C, 0x01}, kTablet));
+        CHECK(requests[6] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(dev.snapshot()->playbackRightSlot == 2);
+        CHECK(dev.snapshot()->peripherals[1].slot == 0);
+        CHECK(dev.snapshot()->peripherals[2].slot == 2);
+    }
+
+    SECTION("a periodic list GET catches a missed push") {
+        transport->queueReply({listReply(afterDisconnect, 1)});
+        transport->queueReply({actionReply(PeripheralAction::Connect, 0x10, kTablet)});
+        transport->queueReply({listReply(afterConnect, 1)});
+        transport->queueReply({sourceSwitchReply(0x00, kTablet)});
+        transport->queueReply({listReply(afterConnect, 2)});
+
+        dev.switchToPeripheral(kTablet, kLaptop);
+
+        const auto requests = transport->payloads(DataType::DataMdrNo2);
+        REQUIRE(requests.size() == 8);
+        CHECK(requests[0] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(requests[1] == withAddress({0x3C, 0x02, 0x00}, kLaptop));
+        CHECK(requests[2] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(requests[3] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(requests[4] == withAddress({0x3C, 0x02, 0x01}, kTablet));
+        CHECK(requests[5] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(requests[6] == withAddress({0x3C, 0x01}, kTablet));
+        CHECK(requests[7] == std::vector<uint8_t>{0x36, 0x02});
+        CHECK(dev.snapshot()->playbackRightSlot == 2);
+        CHECK(dev.snapshot()->peripherals[1].slot == 0);
+        CHECK(dev.snapshot()->peripherals[2].slot == 2);
+    }
+    dev.disconnect();
 }
 
 TEST_CASE("switchToPeripheral auto-picks the only connected device that is not playing",

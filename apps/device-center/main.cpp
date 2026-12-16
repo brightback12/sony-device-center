@@ -5,8 +5,63 @@
 #include <QIcon>
 
 #include "DeviceCenterController.h"
+#include "sony/transport/Logger.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <ctime>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+
+namespace {
+
+std::string logTimestamp() {
+    using namespace std::chrono;
+    const auto now = system_clock::now();
+    const auto millis = duration_cast<milliseconds>(now.time_since_epoch()) % 1000;
+    const std::time_t time = system_clock::to_time_t(now);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    char clock[16];
+    std::strftime(clock, sizeof(clock), "%H:%M:%S", &local);
+    char result[32];
+    std::snprintf(result, sizeof(result), "%s.%03d", clock, static_cast<int>(millis.count()));
+    return result;
+}
+
+// Opt-in diagnostics: set SONY_DEVICE_CENTER_LOG to a file path to capture
+// transport, session and Table 2 frames while reproducing a hardware issue.
+// Without the variable the app keeps its normal quiet logging behavior.
+void installOptionalLogging() {
+    const char* path = std::getenv("SONY_DEVICE_CENTER_LOG");
+    if (!path || !*path) return;
+
+    auto stream = std::make_shared<std::ofstream>(path, std::ios::out | std::ios::app);
+    if (stream->is_open()) {
+        sony::Logger::setLogSink([stream](sony::LogLevel level, std::string_view category,
+                                          std::string_view message) {
+            static std::mutex mutex;
+            std::lock_guard lock(mutex);
+            (*stream) << logTimestamp() << " [" << sony::to_string(level) << "] [" << category
+                      << "] " << message << '\n';
+            stream->flush();
+        });
+    }
+    sony::Logger::setDeveloperMode(true);
+}
+
+} // namespace
 
 int main(int argc, char *argv[]) {
+    installOptionalLogging();
     QGuiApplication app(argc, argv);
 
     // Main.qml customises background/handle/indicator on its controls. The
