@@ -2,6 +2,7 @@
 #include "sony/protocol/DeviceProfileRegistry.h"
 #include "sony/transport/Logger.h"
 #include <algorithm>
+#include <cctype>
 
 namespace sony::core {
 
@@ -133,7 +134,14 @@ void DeviceService::tick() {
     try {
         auto candidates = discoverDevices();
         if (!_target.empty()) {
-            auto found = std::find_if(candidates.begin(), candidates.end(), [this](const auto& d) { return d.address == _target; });
+            auto found = std::find_if(candidates.begin(), candidates.end(), [this](const auto& d) {
+                return d.address.size() == _target.size() &&
+                       std::equal(d.address.begin(), d.address.end(), _target.begin(),
+                                  [](char a, char b) {
+                                      return std::toupper(static_cast<unsigned char>(a)) ==
+                                             std::toupper(static_cast<unsigned char>(b));
+                                  });
+            });
             DiscoveredDevice selected{.address = _target};
             if (found != candidates.end()) selected = *found;
             candidates = {selected};

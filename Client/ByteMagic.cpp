@@ -48,10 +48,11 @@ std::string MACBytesToString(unsigned char addr[])
 {
 	// Create hex string from the bytes.
 	std::stringstream mac_addr_str;
+	mac_addr_str << std::uppercase << std::hex;
 	for (int i = 0; i < MAC_ADDR_BYTES_LEN; i++)
 	{
-		mac_addr_str << std::hex << (((addr[MAC_ADDR_BYTES_LEN - 1 - i] & 0xF0) >> 4) & 0xF);
-		mac_addr_str << std::hex << (addr[MAC_ADDR_BYTES_LEN - 1 - i] & 0x0F);
+		mac_addr_str << (((addr[MAC_ADDR_BYTES_LEN - 1 - i] & 0xF0) >> 4) & 0xF);
+		mac_addr_str << (addr[MAC_ADDR_BYTES_LEN - 1 - i] & 0x0F);
 		mac_addr_str << ':';
 	}
 

@@ -1,90 +1,231 @@
 #include "WindowsBluetoothConnector.h"
 
-void WSAStartupWrapper()
+#include <algorithm>
+#include <climits>
+
+namespace {
+
+void ensureWsaStarted()
 {
-	int iResult;
-	WSADATA wsaData;
-	iResult = WSAStartup(MAKEWORD(2, 2), &wsaData);
-	if (iResult != 0) {
-		throw std::runtime_error("WSAStartup failed: " + std::to_string(iResult));
+	static std::once_flag once;
+	static int startupError = 0;
+	std::call_once(once, [] {
+		WSADATA wsaData{};
+		startupError = WSAStartup(MAKEWORD(2, 2), &wsaData);
+	});
+	if (startupError != 0)
+	{
+		throw std::runtime_error("WSAStartup failed: " + std::to_string(startupError));
 	}
 }
+
+struct ScopedWinHandle
+{
+	HANDLE handle = NULL;
+	explicit ScopedWinHandle(HANDLE h = NULL) : handle(h) {}
+	~ScopedWinHandle() { reset(); }
+	void reset(HANDLE next = NULL) noexcept
+	{
+		if (handle != NULL && handle != INVALID_HANDLE_VALUE)
+		{
+			CloseHandle(handle);
+		}
+		handle = next;
+	}
+	ScopedWinHandle(const ScopedWinHandle&) = delete;
+	ScopedWinHandle& operator=(const ScopedWinHandle&) = delete;
+};
+
+struct ScopedRadioFind
+{
+	HBLUETOOTH_RADIO_FIND handle = NULL;
+	explicit ScopedRadioFind(HBLUETOOTH_RADIO_FIND h = NULL) : handle(h) {}
+	~ScopedRadioFind()
+	{
+		if (handle != NULL)
+		{
+			BluetoothFindRadioClose(handle);
+		}
+	}
+	ScopedRadioFind(const ScopedRadioFind&) = delete;
+	ScopedRadioFind& operator=(const ScopedRadioFind&) = delete;
+};
+
+struct ScopedDeviceFind
+{
+	HBLUETOOTH_DEVICE_FIND handle = NULL;
+	explicit ScopedDeviceFind(HBLUETOOTH_DEVICE_FIND h = NULL) : handle(h) {}
+	~ScopedDeviceFind()
+	{
+		if (handle != NULL)
+		{
+			BluetoothFindDeviceClose(handle);
+		}
+	}
+	ScopedDeviceFind(const ScopedDeviceFind&) = delete;
+	ScopedDeviceFind& operator=(const ScopedDeviceFind&) = delete;
+};
+
+} // namespace
+
+struct WindowsBluetoothConnector::ScopedSocketIo
+{
+	WindowsBluetoothConnector& owner;
+	SOCKET sock = INVALID_SOCKET;
+
+	explicit ScopedSocketIo(WindowsBluetoothConnector& connector) : owner(connector)
+	{
+		std::lock_guard<std::mutex> lock(owner._socketMutex);
+		if (owner._socket != INVALID_SOCKET && !owner._closing)
+		{
+			sock = owner._socket;
+			++owner._activeIo;
+		}
+	}
+
+	~ScopedSocketIo()
+	{
+		if (sock != INVALID_SOCKET)
+		{
+			std::lock_guard<std::mutex> lock(owner._socketMutex);
+			--owner._activeIo;
+			if (owner._activeIo == 0)
+			{
+				owner._ioCv.notify_all();
+			}
+		}
+	}
+
+	ScopedSocketIo(const ScopedSocketIo&) = delete;
+	ScopedSocketIo& operator=(const ScopedSocketIo&) = delete;
+};
 
 WindowsBluetoothConnector::WindowsBluetoothConnector()
 {
-	static bool startedUp = false;
-	if (!startedUp)
-	{
-		::WSAStartupWrapper();
-		startedUp = true;
-	}
+	ensureWsaStarted();
 }
 
-bool WindowsBluetoothConnector::_tryConnect(const char* uuid, SOCKADDR_BTH& sab)
+bool WindowsBluetoothConnector::_tryConnect(SOCKET sock, const char* uuid, SOCKADDR_BTH& sab)
 {
 	RPC_STATUS errCode = ::UuidFromStringA((RPC_CSTR)uuid, &sab.serviceClassId);
 	if (errCode != RPC_S_OK)
 	{
 		throw std::runtime_error("Couldn't create GUID: " + std::to_string(errCode));
 	}
-	return ::connect(this->_socket, (sockaddr*)&sab, sizeof(sab)) == 0;
+	return ::connect(sock, reinterpret_cast<sockaddr*>(&sab), sizeof(sab)) == 0;
 }
 
 void WindowsBluetoothConnector::connect(const std::string& addrStr)
 {
-	if (this->_socket == INVALID_SOCKET)
-	{
-		this->_initSocket();
-	}
+	disconnect();
 
 	SOCKADDR_BTH sab = { 0 };
 	sab.addressFamily = AF_BTH;
 	sab.btAddr = MACStringToLong(addrStr);
 
-	// try the v1 service UUID first, then fall back to the v2 (newer-generation) UUID.
-	if (_tryConnect(SONY_UUID, sab))
-	{
-		this->_protocolVersion = SonyProtocolVersion::V1;
-		this->_connected = true;
-		return;
+	auto openFreshSocket = [this]() -> SOCKET {
+		SOCKET sock = this->_createConfiguredSocket();
+		std::lock_guard<std::mutex> lock(this->_socketMutex);
+		this->_socket = sock;
+		this->_closing = false;
+		return sock;
+	};
+
+	try {
+		openFreshSocket();
+		{
+			ScopedSocketIo io(*this);
+			if (io.sock == INVALID_SOCKET)
+			{
+				throw RecoverableException("Bluetooth connection cancelled", true);
+			}
+			// try the v1 service UUID first, then fall back to the v2 (newer-generation) UUID.
+			if (_tryConnect(io.sock, SONY_UUID, sab))
+			{
+				std::lock_guard<std::mutex> lock(this->_socketMutex);
+				if (this->_closing)
+				{
+					throw RecoverableException("Bluetooth connection cancelled", true);
+				}
+				this->_protocolVersion = SonyProtocolVersion::V1;
+				this->_connected = true;
+				return;
+			}
+		}
+
+		// A failed connect() can leave the socket unusable - close and recreate it before trying the v2 UUID.
+		disconnect();
+		openFreshSocket();
+		{
+			ScopedSocketIo io(*this);
+			if (io.sock == INVALID_SOCKET)
+			{
+				throw RecoverableException("Bluetooth connection cancelled", true);
+			}
+			if (_tryConnect(io.sock, SONY_UUID_V2, sab))
+			{
+				std::lock_guard<std::mutex> lock(this->_socketMutex);
+				if (this->_closing)
+				{
+					throw RecoverableException("Bluetooth connection cancelled", true);
+				}
+				this->_protocolVersion = SonyProtocolVersion::V2;
+				this->_connected = true;
+				return;
+			}
+		}
+
+		int lastErr = WSAGetLastError();
+		throw RecoverableException("Couldn't connect: " + std::to_string(lastErr), true);
+	} catch (...) {
+		disconnect();
+		throw;
 	}
-
-	// A failed connect() can leave the socket unusable - recreate it before trying the v2 UUID.
-	::closesocket(this->_socket);
-	this->_socket = INVALID_SOCKET;
-	this->_initSocket();
-
-	if (_tryConnect(SONY_UUID_V2, sab))
-	{
-		this->_protocolVersion = SonyProtocolVersion::V2;
-		this->_connected = true;
-		return;
-	}
-
-	throw RecoverableException("Couldn't connect: " + std::to_string(WSAGetLastError()), true);
 }
 
 WindowsBluetoothConnector::~WindowsBluetoothConnector()
 {
-	if (this->_socket != INVALID_SOCKET)
-	{
-		::closesocket(this->_socket);
-	}
+	disconnect();
 }
 
 int WindowsBluetoothConnector::send(char* buf, size_t length)
 {
-	auto bytesSent = ::send(this->_socket, buf, length, 0);
-	if (bytesSent == SOCKET_ERROR)
+	ScopedSocketIo io(*this);
+	if (io.sock == INVALID_SOCKET)
 	{
-		throw RecoverableException("Couldn't send (" + std::to_string(WSAGetLastError()) + ")", true);
+		throw RecoverableException("Bluetooth socket is closed", true);
 	}
-	return bytesSent;
+
+	size_t totalSent = 0;
+	while (totalSent < length)
+	{
+		int chunk = static_cast<int>((std::min)(length - totalSent, static_cast<size_t>(INT_MAX)));
+		int bytesSent = ::send(io.sock, buf + totalSent, chunk, 0);
+		if (bytesSent == SOCKET_ERROR)
+		{
+			int err = WSAGetLastError();
+			throw RecoverableException("Couldn't send (" + std::to_string(err) + ")", true);
+		}
+		if (bytesSent == 0)
+		{
+			this->_connected = false;
+			throw RecoverableException("Couldn't send: connection closed", true);
+		}
+		totalSent += static_cast<size_t>(bytesSent);
+	}
+	return static_cast<int>(totalSent);
 }
 
 int WindowsBluetoothConnector::recv(char* buf, size_t length)
 {
-	auto bytesReceived = ::recv(this->_socket, buf, length, 0);
+	ScopedSocketIo io(*this);
+	if (io.sock == INVALID_SOCKET)
+	{
+		throw RecoverableException("Bluetooth socket is closed", true);
+	}
+
+	int chunk = static_cast<int>((std::min)(length, static_cast<size_t>(INT_MAX)));
+	int bytesReceived = ::recv(io.sock, buf, chunk, 0);
 	if (bytesReceived == SOCKET_ERROR)
 	{
 		int err = WSAGetLastError();
@@ -96,6 +237,10 @@ int WindowsBluetoothConnector::recv(char* buf, size_t length)
 		}
 		throw RecoverableException("Couldn't recv (" + std::to_string(err) + ")", true);
 	}
+	if (bytesReceived == 0)
+	{
+		this->_connected = false;
+	}
 	return bytesReceived;
 }
 
@@ -104,18 +249,23 @@ std::vector<BluetoothDevice> WindowsBluetoothConnector::getConnectedDevices()
 	std::vector<BluetoothDevice> res;
 	std::vector<BluetoothDevice> devsInRadio;
 
-	HANDLE radio = NULL;
+	HANDLE rawRadio = NULL;
 	BLUETOOTH_FIND_RADIO_PARAMS radioSearchParams = { sizeof(BLUETOOTH_FIND_RADIO_PARAMS) };
-	HBLUETOOTH_RADIO_FIND radioFindHandle = NULL;
 
-	// Search only for connected devices
-	BLUETOOTH_DEVICE_SEARCH_PARAMS dev_search_params = {
-	  sizeof(BLUETOOTH_DEVICE_SEARCH_PARAMS), 0, 0, 0, 1, 0, 15, NULL
-	};
+	// Return paired/remembered and connected devices without running a slow active inquiry scan.
+	BLUETOOTH_DEVICE_SEARCH_PARAMS dev_search_params{};
+	dev_search_params.dwSize = sizeof(BLUETOOTH_DEVICE_SEARCH_PARAMS);
+	dev_search_params.fReturnAuthenticated = TRUE;
+	dev_search_params.fReturnRemembered = TRUE;
+	dev_search_params.fReturnUnknown = FALSE;
+	dev_search_params.fReturnConnected = TRUE;
+	dev_search_params.fIssueInquiry = FALSE;
+	dev_search_params.cTimeoutMultiplier = 15;
+	dev_search_params.hRadio = NULL;
 
 	// Iterate for available bluetooth radio devices
-	radioFindHandle = BluetoothFindFirstRadio(&radioSearchParams, &radio);
-	if (!radioFindHandle)
+	ScopedRadioFind radioFindHandle(BluetoothFindFirstRadio(&radioSearchParams, &rawRadio));
+	if (!radioFindHandle.handle)
 	{
 		if (ERROR_NO_MORE_ITEMS == GetLastError())
 		{
@@ -127,28 +277,51 @@ std::vector<BluetoothDevice> WindowsBluetoothConnector::getConnectedDevices()
 		}
 	}
 
-	do {
-		dev_search_params.hRadio = radio;
+	ScopedWinHandle radio(rawRadio);
+	for (;;)
+	{
+		dev_search_params.hRadio = radio.handle;
 		devsInRadio = _findDevicesInRadio(&dev_search_params);
 		res.insert(res.end(), devsInRadio.begin(), devsInRadio.end());
-	} while (BluetoothFindNextRadio(radioFindHandle, &radio));
 
-	// No more radio, close the radio handle
-	if (!BluetoothFindRadioClose(radioFindHandle))
-		throw std::runtime_error("BluetoothFindRadioClose(bt) failed with error code " + std::to_string(GetLastError()));
+		HANDLE nextRadio = NULL;
+		if (!BluetoothFindNextRadio(radioFindHandle.handle, &nextRadio))
+		{
+			break;
+		}
+		radio.reset(nextRadio);
+	}
 
 	return res;
 }
 
-void WindowsBluetoothConnector::disconnect() noexcept
+void WindowsBluetoothConnector::cancelPending() noexcept
 {
+	std::lock_guard<std::mutex> lock(this->_socketMutex);
+	this->_closing = true;
+	this->_connected = false;
 	if (this->_socket != INVALID_SOCKET)
 	{
-		this->_connected = false;
-		shutdown(this->_socket, SD_BOTH);
-		closesocket(this->_socket);
+		::shutdown(this->_socket, SD_BOTH);
+	}
+}
+
+void WindowsBluetoothConnector::disconnect() noexcept
+{
+	std::unique_lock<std::mutex> lock(this->_socketMutex);
+	this->_closing = true;
+	this->_connected = false;
+	if (this->_socket != INVALID_SOCKET)
+	{
+		::shutdown(this->_socket, SD_BOTH);
+	}
+	this->_ioCv.wait(lock, [this] { return this->_activeIo == 0; });
+	if (this->_socket != INVALID_SOCKET)
+	{
+		::closesocket(this->_socket);
 		this->_socket = INVALID_SOCKET;
 	}
+	this->_closing = false;
 }
 
 bool WindowsBluetoothConnector::isConnected() noexcept
@@ -161,7 +334,7 @@ SonyProtocolVersion WindowsBluetoothConnector::getProtocolVersion() noexcept
 	return this->_protocolVersion;
 }
 
-void WindowsBluetoothConnector::_initSocket()
+SOCKET WindowsBluetoothConnector::_createConfiguredSocket()
 {
 	SOCKET sock = ::socket(AF_BTH, SOCK_STREAM, BTHPROTO_RFCOMM);
 	if (sock == INVALID_SOCKET)
@@ -172,32 +345,36 @@ void WindowsBluetoothConnector::_initSocket()
 	ULONG enable = TRUE;
 	if (::setsockopt(sock, SOL_RFCOMM, SO_BTH_AUTHENTICATE, reinterpret_cast<char*>(&enable), sizeof(enable)))
 	{
-		throw std::runtime_error("Couldn't set SO_BTH_AUTHENTICATE: " + std::to_string(WSAGetLastError()));
+		int err = WSAGetLastError();
+		::closesocket(sock);
+		throw std::runtime_error("Couldn't set SO_BTH_AUTHENTICATE: " + std::to_string(err));
 	}
 
 	if (::setsockopt(sock, SOL_RFCOMM, SO_BTH_ENCRYPT, reinterpret_cast<char*>(&enable), sizeof(enable)))
 	{
-		throw std::runtime_error("Couldn't set SO_BTH_ENCRYPT: " + std::to_string(WSAGetLastError()));
+		int err = WSAGetLastError();
+		::closesocket(sock);
+		throw std::runtime_error("Couldn't set SO_BTH_ENCRYPT: " + std::to_string(err));
 	}
 
-	// Bound recv so it can't block forever. Capability probing sends a GET and relies on this timeout to
-	// decide a feature is unsupported - without it the app hangs on "Reading device settings" (matches the
-	// 2.5s timeout the macOS connector uses).
-	DWORD recvTimeoutMs = 2500;
-	::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&recvTimeoutMs), sizeof(recvTimeoutMs));
+	// Bound both recv and send so capability probing and stalled RFCOMM links during multipoint switching
+	// cannot block the worker thread indefinitely (matches the 2.5s Linux/macOS deadlines).
+	DWORD ioTimeoutMs = 2500;
+	::setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&ioTimeoutMs), sizeof(ioTimeoutMs));
+	::setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&ioTimeoutMs), sizeof(ioTimeoutMs));
 
-	this->_socket = sock;
+	return sock;
 }
 
 std::string WindowsBluetoothConnector::_wstringToUtf8(const std::wstring& wstr)
 {
 	std::string strTo;
-	const int num_chars = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), wstr.length(), NULL, 0, NULL, NULL);
+	const int num_chars = WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), static_cast<int>(wstr.length()), NULL, 0, NULL, NULL);
 
 	if (num_chars > 0)
 	{
 		strTo.resize(num_chars);
-		WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), wstr.length(), &strTo[0], num_chars, NULL, NULL);
+		WideCharToMultiByte(CP_UTF8, 0, wstr.c_str(), static_cast<int>(wstr.length()), &strTo[0], num_chars, NULL, NULL);
 	}
 	return strTo;
 }
@@ -206,17 +383,16 @@ std::vector<BluetoothDevice> WindowsBluetoothConnector::_findDevicesInRadio(BLUE
 {
 	std::vector<BluetoothDevice> res;
 
-	BLUETOOTH_DEVICE_INFO device_info = { sizeof(BLUETOOTH_DEVICE_INFO),0, };
-	HBLUETOOTH_DEVICE_FIND dev_find_handle = NULL;
+	BLUETOOTH_DEVICE_INFO device_info = { sizeof(BLUETOOTH_DEVICE_INFO), 0, };
 
 	// For each radio, get the first device
-	dev_find_handle = BluetoothFindFirstDevice(search_params, &device_info);
+	ScopedDeviceFind dev_find_handle(BluetoothFindFirstDevice(search_params, &device_info));
 
-	if (!dev_find_handle)
+	if (!dev_find_handle.handle)
 	{
 		if (ERROR_NO_MORE_ITEMS == GetLastError())
 		{
-			//No devices were found, so we can just return an empty vector
+			// No devices were found, so we can just return an empty vector
 			return res;
 		}
 		else
@@ -227,12 +403,15 @@ std::vector<BluetoothDevice> WindowsBluetoothConnector::_findDevicesInRadio(BLUE
 
 	// Get the device info
 	do {
-		res.emplace_back(BluetoothDevice{ _wstringToUtf8(device_info.szName), MACBytesToString(device_info.Address.rgBytes) });
-	} while (BluetoothFindNextDevice(dev_find_handle, &device_info));
-
-	// NO more device, close the device handle
-	if (!BluetoothFindDeviceClose(dev_find_handle))
-		throw std::runtime_error("BluetoothFindDeviceClose(bt_dev) failed with error code: " + std::to_string(GetLastError()));
+		bool paired = (device_info.fRemembered != FALSE) || (device_info.fAuthenticated != FALSE);
+		bool connected = (device_info.fConnected != FALSE);
+		res.emplace_back(BluetoothDevice{
+			_wstringToUtf8(device_info.szName),
+			MACBytesToString(device_info.Address.rgBytes),
+			paired,
+			connected
+		});
+	} while (BluetoothFindNextDevice(dev_find_handle.handle, &device_info));
 
 	return res;
 }
