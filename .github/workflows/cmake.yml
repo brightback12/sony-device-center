@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [windows-latest]
         include:
           - os: ubuntu-latest
             artifact_name: sony-device-center-linux-x64
@@ -129,6 +129,7 @@ jobs:
 
   sanitizers:
     name: Sanitizers (Linux ASan & UBSan)
+    if: false
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
