@@ -265,11 +265,14 @@ void SonyProtocolSession::_handleDecodedFrame(const SonyFrame& frame) {
         bool matchedRequest = false;
         {
             std::lock_guard lock(_sessionMtx);
-            if (_pendingRequest && !_pendingRequest->hasResponse &&
-                frameMatchesExpected(frame,
-                                     _pendingRequest->expectedType,
-                                     _pendingRequest->expectedOpcode,
-                                     _pendingRequest->expectedSubtype)) {
+            const bool matches = _pendingRequest && !_pendingRequest->hasResponse &&
+                (_pendingRequest->matcher
+                     ? _pendingRequest->matcher(frame)
+                     : frameMatchesExpected(frame,
+                                            _pendingRequest->expectedType,
+                                            _pendingRequest->expectedOpcode,
+                                            _pendingRequest->expectedSubtype));
+            if (matches) {
                 _pendingRequest->response = frame;
                 _pendingRequest->hasResponse = true;
                 matchedRequest = true;
@@ -332,11 +335,18 @@ void SonyProtocolSession::_writeFrame(const SonyFrame& frame) {
         }
     } catch (const SonyException& ex) {
         if (ex.code() != SonyErrorCode::Timeout) {
-            _running = false; _ackCv.notify_all(); _responseCv.notify_all();
+            std::lock_guard sessionLock(_sessionMtx);
+            _running.store(false);
+            _ackCv.notify_all();
+            _responseCv.notify_all();
         }
         throw;
     } catch (...) {
-        _running = false; _ackCv.notify_all(); _responseCv.notify_all(); throw;
+        std::lock_guard sessionLock(_sessionMtx);
+        _running.store(false);
+        _ackCv.notify_all();
+        _responseCv.notify_all();
+        throw;
     }
 }
 
@@ -428,7 +438,83 @@ SonyFrame SonyProtocolSession::sendAndAwaitResponse(
         }
     }
 
-    _writeFrame(toSend);
+    try {
+        _writeFrame(toSend);
+    } catch (...) {
+        std::lock_guard lock(_sessionMtx);
+        _pendingRequest.reset();
+        throw;
+    }
+
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::unique_lock lock(_sessionMtx);
+    bool received = _responseCv.wait_until(lock, deadline, [this] {
+        return !_running.load() || !isConnected() || (_pendingRequest && _pendingRequest->hasResponse);
+    });
+
+    if (!isConnected() || !_running.load()) {
+        _pendingRequest.reset();
+        throw SonyException(SonyErrorCode::Disconnected, "Transport disconnected while waiting for response");
+    }
+    if (!received || !_pendingRequest || !_pendingRequest->hasResponse) {
+        _pendingRequest.reset();
+        throw SonyException(SonyErrorCode::Timeout, "Timeout waiting for response from device");
+    }
+
+    _hasAck = false;
+    SonyFrame resp = std::move(_pendingRequest->response);
+    _pendingRequest.reset();
+    return resp;
+}
+
+SonyFrame SonyProtocolSession::sendAndAwaitMatchingFrame(
+    const SonyFrame& request,
+    FrameMatcher matcher,
+    std::chrono::milliseconds timeout,
+    bool consumeBuffered)
+{
+    if (!isConnected()) {
+        throw SonyException(SonyErrorCode::Disconnected, "Transport not connected");
+    }
+
+    std::unique_lock sendLock(_sendMtx);
+
+    SonyFrame toSend = request;
+    if (isDataFrameType(toSend.type)) {
+        toSend.sequence = nextSequenceNumber();
+    }
+
+    {
+        std::lock_guard lock(_sessionMtx);
+        _expectedAckSeq = toSend.sequence;
+        _hasAck = false;
+        _pendingRequest = PendingRequest{
+            .matcher = std::move(matcher),
+            .hasResponse = false,
+            .response = {},
+            .hasAck = false,
+            .expectedAckSeq = toSend.sequence
+        };
+
+        if (consumeBuffered && _pendingRequest->matcher) {
+            for (auto it = _unmatchedFrames.begin(); it != _unmatchedFrames.end(); ++it) {
+                if (_pendingRequest->matcher(*it)) {
+                    _pendingRequest->response = *it;
+                    _pendingRequest->hasResponse = true;
+                    _unmatchedFrames.erase(it);
+                    break;
+                }
+            }
+        }
+    }
+
+    try {
+        _writeFrame(toSend);
+    } catch (...) {
+        std::lock_guard lock(_sessionMtx);
+        _pendingRequest.reset();
+        throw;
+    }
 
     auto deadline = std::chrono::steady_clock::now() + timeout;
     std::unique_lock lock(_sessionMtx);

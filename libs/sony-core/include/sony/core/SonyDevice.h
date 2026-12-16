@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -97,9 +98,15 @@ private:
     // pushes and falling back to a periodic GET while the headset is silent.
     // Returns false when `timeout` expires first. Throws Disconnected or
     // Unsupported from the protocol.
+    struct ExpectedPeripheralAction {
+        protocol::PeripheralAction action;
+        std::string address;
+        std::uint64_t baselineRevision{0};
+    };
     bool _waitForPeripheralList(
         const std::function<bool(const protocol::PeripheralList&)>& done,
-        std::chrono::milliseconds timeout);
+        std::chrono::milliseconds timeout,
+        std::optional<ExpectedPeripheralAction> expectedAction = std::nullopt);
     // Snapshot of the stored Table 2 list, safe to call from the action thread.
     protocol::PeripheralList _peripheralListSnapshot() const;
     // Stores a fetched list and dispatches PeripheralListChanged and
@@ -128,6 +135,11 @@ private:
     // _waitForPeripheralList so it can react to the headset's own updates
     // without polling immediately. Guarded by _stateMutex.
     std::uint64_t _peripheralRevision{0};
+    // Latest unsolicited Table 2 0x3D action notification, so waiters can fail
+    // fast if an in-progress Connect/Disconnect later terminates with Error/Busy.
+    // Guarded by _stateMutex.
+    std::optional<protocol::PeripheralActionResult> _lastPeripheralAction;
+    std::uint64_t _peripheralActionRevision{0};
     std::condition_variable_any _peripheralCv;
     protocol::DeviceEventDispatcher _dispatcher;
 };

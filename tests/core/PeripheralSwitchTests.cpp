@@ -765,7 +765,7 @@ TEST_CASE("switchToPeripheral waits for a freed multipoint slot before connectin
         }));
         // Let the first read-back reply (still showing the old device) reach
         // the list state, then verify CONNECT is held back until the push.
-        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
         CHECK(transport->payloads(DataType::DataMdrNo2).size() == 3);
         transport->pushNotification(listPayload(0x39, afterDisconnect, 1));
         worker.join();
@@ -1065,5 +1065,115 @@ TEST_CASE("switchToPeripheral skips the audio switch when source switching is no
     CHECK(dev.snapshot()->playbackRightSlot == 1);
     CHECK(dev.snapshot()->peripherals[2].slot == 2);
     CHECK(dev.snapshot()->features.at("peripherals").availability == "valid");
+    dev.disconnect();
+}
+
+TEST_CASE("connectPeripheral fails fast when a late 0x3D Error arrives after InProgress",
+          "[core][peripheral][device]") {
+    auto transport = std::make_shared<ScriptedTransport>();
+    auto initial = fullDevices();
+    initial[2].slot = 0;
+    queueConnectReplies(*transport, initial, 1);
+    SonyDevice dev(transport, SonyProtocolVersion::V1);
+    dev.connect(DeviceAddress("11:22:33:44:55:66"), kHeadphones);
+    REQUIRE(dev.capabilities().peripheralManagement);
+    transport->clearRequests();
+
+    transport->queueReply({actionReply(PeripheralAction::Connect, 0x12, kTablet)});
+    transport->queueReply({listReply(initial, 1)});
+
+    const auto start = std::chrono::steady_clock::now();
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try {
+            dev.connectPeripheral(kTablet);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    });
+
+    REQUIRE(waitFor([&] { return transport->payloads(DataType::DataMdrNo2).size() >= 2; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    transport->pushNotification(actionReply(PeripheralAction::Connect, 0x11, kTablet).payload);
+    worker.join();
+
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(elapsed < std::chrono::seconds(2));
+    REQUIRE(failure != nullptr);
+    bool caughtInvalid = false;
+    try {
+        std::rethrow_exception(failure);
+    } catch (const SonyException& ex) {
+        caughtInvalid = (ex.code() == SonyErrorCode::InvalidResponse);
+        CHECK(std::string(ex.what()).find("error") != std::string::npos);
+    }
+    CHECK(caughtInvalid);
+    dev.disconnect();
+}
+
+TEST_CASE("switchPeripheralPlayback does not retry terminal refusals like FailedCalling",
+          "[core][peripheral][device]") {
+    auto transport = std::make_shared<ScriptedTransport>();
+    queueConnectReplies(*transport, fullDevices(), 1);
+    SonyDevice dev(transport, SonyProtocolVersion::V1);
+    dev.connect(DeviceAddress("11:22:33:44:55:66"), kHeadphones);
+    REQUIRE(dev.capabilities().sourceSwitch);
+    transport->clearRequests();
+
+    // 0x02 = FailedCalling; should fail immediately without sending a second 3C 01.
+    transport->queueReply({sourceSwitchReply(0x02, kLaptop)});
+    CHECK_THROWS_AS(dev.switchPeripheralPlayback(kLaptop), SonyException);
+
+    const auto requests = transport->payloads(DataType::DataMdrNo2);
+    REQUIRE(requests.size() == 1);
+    CHECK(requests[0] == withAddress({0x3C, 0x01}, kLaptop));
+    dev.disconnect();
+}
+
+TEST_CASE("disconnectPeripheral does not treat an unloaded empty list as confirmation",
+          "[core][peripheral][device]") {
+    auto transport = std::make_shared<ScriptedTransport>();
+    // Connect with Table 2 advertised, but initial list GET times out so
+    // peripheralListLoaded remains false.
+    transport->queueReply({t1({0x01, 0x00, 0x03, 0x00, 0x20, 0x02, 0x00, 0x00})});
+    transport->queueReply({t2({0x07, 0x00, 0x02, 0x31, 0x00, 0x32, 0x00})});
+    transport->queueReply({t1({0x23, 0x00, 0x55, 0x00})});
+    transport->queueReply({t1({0x67, 0x17, 0x01, 0x01, 0x00, 0x00, 0x00})});
+    transport->queueReply({t1({0x57, 0x00, 0x00, 0x06, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a, 0x0a})});
+    transport->queueReply({t1({0xe7, 0x01, 0x00})});
+
+    SonyDevice dev(transport, SonyProtocolVersion::V1);
+    dev.connect(DeviceAddress("11:22:33:44:55:66"), kHeadphones);
+    REQUIRE_FALSE(dev.snapshot()->peripheralListLoaded);
+    transport->clearRequests();
+
+    // Disconnect returns InProgress, best-effort list GET has no reply queued,
+    // then headset pushes a real 0x39 list confirming kLaptop is in slot 0.
+    auto afterDisconnect = fullDevices();
+    afterDisconnect[1].slot = 0;
+    transport->queueReply({actionReply(PeripheralAction::Disconnect, 0x02, kLaptop)});
+
+    std::exception_ptr failure;
+    std::atomic<bool> done{false};
+    std::thread worker([&] {
+        try {
+            dev.disconnectPeripheral(kLaptop);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        done.store(true);
+    });
+
+    REQUIRE(waitFor([&] { return transport->payloads(DataType::DataMdrNo2).size() >= 2; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // Must NOT have returned prematurely from the unloaded empty list.
+    CHECK_FALSE(done.load());
+
+    // Now push a loaded list showing kLaptop disconnected.
+    transport->pushNotification(listPayload(0x39, afterDisconnect, 1));
+    worker.join();
+    if (failure) std::rethrow_exception(failure);
+    CHECK(dev.snapshot()->peripheralListLoaded);
+    CHECK(dev.snapshot()->peripherals[1].slot == 0);
     dev.disconnect();
 }

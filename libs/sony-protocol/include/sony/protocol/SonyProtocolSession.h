@@ -25,6 +25,7 @@ namespace sony::protocol {
 class SonyProtocolSession {
 public:
     using NotificationCallback = std::function<void(const SonyFrame&)>;
+    using FrameMatcher = std::function<bool(const SonyFrame&)>;
 
     explicit SonyProtocolSession(std::unique_ptr<transport::ITransport> transport);
     explicit SonyProtocolSession(transport::ITransport* transport);
@@ -55,6 +56,15 @@ public:
         uint8_t retOpcode,
         int retSubtype = -1,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
+
+    // Predicate-based request/response exchange. When `consumeBuffered` is false,
+    // frames already queued before the request is sent are never consumed,
+    // preventing stale asynchronous notifications from matching a new command.
+    SonyFrame sendAndAwaitMatchingFrame(
+        const SonyFrame& request,
+        FrameMatcher matcher,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(2000),
+        bool consumeBuffered = false);
 
     // Await a matching frame without sending anything. Frames already buffered
     // between requests are consumed first; non-matching frames stay queued and
@@ -105,6 +115,7 @@ private:
         DataType expectedType{DataType::DataMdr};
         uint8_t expectedOpcode{0};
         int expectedSubtype{-1};
+        FrameMatcher matcher;
         bool hasResponse{false};
         SonyFrame response;
         bool hasAck{false};

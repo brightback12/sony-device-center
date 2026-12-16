@@ -328,13 +328,17 @@ PeripheralList ProtocolV2Table2::getPeripheralList() {
                             "Peripheral device management is not supported by this device");
     }
 
-    const SonyFrame response = _session.sendAndAwaitResponse(
+    const SonyFrame response = _session.sendAndAwaitMatchingFrame(
         SonyFrame{ .type = DataType::DataMdrNo2,
                    .payload = { 0x36, inquiredType } },
-        DataType::DataMdrNo2,
-        0x37,
-        inquiredType,
-        std::chrono::milliseconds(2000));
+        [inquiredType](const SonyFrame& frame) {
+            return frame.type == DataType::DataMdrNo2 &&
+                   frame.payload.size() >= 2 &&
+                   frame.payload[0] == 0x37 &&
+                   frame.payload[1] == inquiredType;
+        },
+        std::chrono::milliseconds(2000),
+        /*consumeBuffered=*/false);
 
     auto list = decodePeripheralList(response.payload);
     if (!list.has_value() || list->inquiredType != inquiredType) {
@@ -372,12 +376,26 @@ PeripheralActionResult ProtocolV2Table2::_setConnection(
     // asynchronously in its device-list notification (0x39), which callers
     // that need completion wait for. Waiting here for another 0x3D stalls for
     // the full deadline on headsets that only push the list.
-    const SonyFrame response = _session.sendAndAwaitResponse(
+    // Never consume stale 0x3D frames buffered before this request (e.g. a
+    // delayed Disconnect/Success from the previous step), and skip late
+    // incoming 0x3D notifications that belong to a different action.
+    const SonyFrame response = _session.sendAndAwaitMatchingFrame(
         SonyFrame{ .type = DataType::DataMdrNo2, .payload = std::move(payload) },
-        DataType::DataMdrNo2,
-        kCommandNotifyExtendedParam,
-        inquiredType,
-        std::chrono::milliseconds(15000));
+        [inquiredType, action](const SonyFrame& frame) {
+            if (frame.type != DataType::DataMdrNo2 ||
+                frame.payload.size() < 2 ||
+                frame.payload[0] != kCommandNotifyExtendedParam ||
+                frame.payload[1] != inquiredType) {
+                return false;
+            }
+            const auto decoded = decodePeripheralActionResult(frame.payload);
+            if (decoded.has_value() && decoded->action != action) {
+                return false;
+            }
+            return true;
+        },
+        std::chrono::milliseconds(15000),
+        /*consumeBuffered=*/false);
 
     const auto result = decodePeripheralActionResult(response.payload);
     if (!result.has_value() ||
@@ -415,12 +433,16 @@ SourceSwitchResult ProtocolV2Table2::switchPlayback(const std::string& address) 
     };
     payload.insert(payload.end(), normalizedAddress.begin(), normalizedAddress.end());
 
-    const SonyFrame response = _session.sendAndAwaitResponse(
+    const SonyFrame response = _session.sendAndAwaitMatchingFrame(
         SonyFrame{ .type = DataType::DataMdrNo2, .payload = std::move(payload) },
-        DataType::DataMdrNo2,
-        kCommandNotifyExtendedParam,
-        kInquiredSourceSwitch,
-        std::chrono::milliseconds(10000));
+        [](const SonyFrame& frame) {
+            return frame.type == DataType::DataMdrNo2 &&
+                   frame.payload.size() >= 2 &&
+                   frame.payload[0] == kCommandNotifyExtendedParam &&
+                   frame.payload[1] == kInquiredSourceSwitch;
+        },
+        std::chrono::milliseconds(10000),
+        /*consumeBuffered=*/false);
 
     const auto result = decodeSourceSwitchResult(response.payload);
     if (!result.has_value()) {

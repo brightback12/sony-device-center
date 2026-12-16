@@ -1009,3 +1009,79 @@ TEST_CASE("DeviceEventDispatcher: manual PeripheralListChanged dispatch reaches 
     dispatcher.dispatch(PeripheralListChanged{ list });
     CHECK(calls == 1);
 }
+
+TEST_CASE("ProtocolV2Table2: ignores stale buffered and late out-of-order 0x3D / 0x37 frames",
+          "[protocol][table2]") {
+    SECTION("stale buffered Disconnect/Success does not poison subsequent Connect") {
+        Table2Fixture fixture;
+        fixture.initializeWith({ { 0x31, 0x01 }, { 0x32, 0x02 } });
+
+        // Disconnect returns InProgress AND headset also appends a terminal
+        // Disconnect/Success which lands in _unmatchedFrames.
+        fixture.fake.queueReply({
+            ackFrame(0),
+            t2Frame(0, makeActionPayload(0x02, 0x00, 0x02, kMacB)),
+            t2Frame(1, makeActionPayload(0x02, 0x00, 0x00, kMacB)),
+        });
+        const auto disc = fixture.table2.disconnectDevice(kMacB);
+        CHECK(disc.outcome == PeripheralOutcome::InProgress);
+
+        // Give the reader thread a moment to buffer the trailing Disconnect/Success.
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        // Subsequent Connect must ignore the buffered Disconnect/Success and wait
+        // for its own Connect reply.
+        fixture.fake.queueReply({
+            ackFrame(1),
+            t2Frame(0, makeActionPayload(0x02, 0x01, 0x10, kMacA)),
+        });
+        const auto conn = fixture.table2.connectDevice(kMacA);
+        CHECK(conn.action == PeripheralAction::Connect);
+        CHECK(conn.outcome == PeripheralOutcome::Success);
+        CHECK(conn.address == kMacA);
+    }
+
+    SECTION("late Disconnect/Success arriving during Connect is skipped") {
+        Table2Fixture fixture;
+        fixture.initializeWith({ { 0x31, 0x01 }, { 0x32, 0x02 } });
+
+        // Reply to Connect begins with a late Disconnect/Success for kMacB,
+        // followed by the actual Connect/InProgress for kMacA.
+        fixture.fake.queueReply({
+            ackFrame(0),
+            t2Frame(0, makeActionPayload(0x02, 0x00, 0x00, kMacB)),
+            t2Frame(1, makeActionPayload(0x02, 0x01, 0x12, kMacA)),
+        });
+        const auto conn = fixture.table2.connectDevice(kMacA);
+        CHECK(conn.action == PeripheralAction::Connect);
+        CHECK(conn.outcome == PeripheralOutcome::InProgress);
+        CHECK(conn.address == kMacA);
+    }
+
+    SECTION("stale buffered 0x37 does not satisfy a new getPeripheralList") {
+        Table2Fixture fixture;
+        fixture.initializeWith({ { 0x32, 0x02 } });
+
+        // First GET returns two 0x37 frames; the second stays buffered.
+        const auto stalePayload = makeListPayload(0x37, 0x02, { { kMacA, 1, 0x240414, "Old" } }, 1);
+        const auto freshPayload = makeListPayload(0x37, 0x02, { { kMacB, 2, 0x240414, "Fresh" } }, 2);
+        fixture.fake.queueReply({
+            ackFrame(0),
+            t2Frame(0, stalePayload),
+            t2Frame(1, stalePayload),
+        });
+        const auto first = fixture.table2.getPeripheralList();
+        REQUIRE(first.devices.size() == 1);
+        CHECK(first.devices[0].name == "Old");
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        fixture.fake.queueReply({
+            ackFrame(1),
+            t2Frame(0, freshPayload),
+        });
+        const auto second = fixture.table2.getPeripheralList();
+        REQUIRE(second.devices.size() == 1);
+        CHECK(second.devices[0].name == "Fresh");
+    }
+}
