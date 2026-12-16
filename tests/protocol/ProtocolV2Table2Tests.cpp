@@ -541,7 +541,7 @@ TEST_CASE("ProtocolV2Table2: disconnects and validates terminal outcomes", "[pro
         fixture.initializeWith({ { 0x32, 0x02 } });
         fixture.fake.queueReply({
             ackFrame(0),
-            t2Frame(0, makeActionPayload(0x02, 0x00, 0x00)),
+            t2Frame(0, makeActionPayload(0x02, 0x00, 0x00, kMacB)),
         });
 
         const auto result = fixture.table2.disconnectDevice(kMacB);

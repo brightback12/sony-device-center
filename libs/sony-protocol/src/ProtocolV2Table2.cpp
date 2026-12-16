@@ -23,7 +23,7 @@ constexpr uint8_t kFunctionMusicHandover = 0x34;
 constexpr uint8_t kInquiredPairingClassicBt = 0x00;
 constexpr uint8_t kInquiredSourceSwitch = 0x01;
 constexpr uint8_t kInquiredPairingWithCod = 0x02;
-constexpr uint8_t kUnknownClassOfDevice = 0xFFFFFF;
+constexpr uint32_t kUnknownClassOfDevice = 0xFFFFFF;
 
 constexpr size_t kAddressLength = 17;
 
