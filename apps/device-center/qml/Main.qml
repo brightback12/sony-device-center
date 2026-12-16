@@ -2107,7 +2107,7 @@ ApplicationWindow {
                             delegate: Card {
                                 id: devCard
                                 required property var modelData
-                                readonly property bool current: modelData.name === controller.deviceName
+                                readonly property bool current: controller.connected && String(modelData.address).toLowerCase() === controller.deviceAddress.toLowerCase()
 
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 84
@@ -2160,7 +2160,7 @@ ApplicationWindow {
                                             }
                                             Text {
                                                 textFormat: Text.PlainText
-                                                text: devCard.current ? window.tr("connected") : window.tr("available")
+                                                text: devCard.current ? window.tr("connected") : (devCard.modelData.systemConnected === true ? window.tr("available") : (devCard.modelData.paired === true ? window.tr("paired") : window.tr("available")))
                                                 color: devCard.current ? window.success : window.txtFaint
                                                 font.pixelSize: 11
                                                 font.weight: Font.Medium
@@ -2208,6 +2208,13 @@ ApplicationWindow {
                     property string targetAddress: ""
                     property string targetName: ""
                     property string replaceAddress: ""
+
+                    Connections {
+                        target: controller
+                        function onStateChanged() {
+                            if (!controller.connected && switchDialog.opened) switchDialog.close()
+                        }
+                    }
 
                     background: Rectangle {
                         radius: 18
@@ -2413,6 +2420,13 @@ ApplicationWindow {
                     closePolicy: Popup.CloseOnEscape
                     property string deviceAddress: ""
                     property string deviceName: ""
+
+                    Connections {
+                        target: controller
+                        function onStateChanged() {
+                            if (!controller.connected && disconnectDialog.opened) disconnectDialog.close()
+                        }
+                    }
 
                     background: Rectangle {
                         radius: 18

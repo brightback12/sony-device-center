@@ -81,6 +81,7 @@ void I18nManager::_initTranslations() {
     en["active"]              = "Active";
     en["connect"]             = "Connect";
     en["available"]           = "Available";
+    en["paired"]              = "Paired";
 
     en["mp_headphone_section"]    = "On this headphone";
     en["mp_pc_section"]           = "Paired with this computer";
@@ -143,6 +144,7 @@ void I18nManager::_initTranslations() {
     pt["active"]              = "Ativo";
     pt["connect"]             = "Conectar";
     pt["available"]           = "Disponível";
+    pt["paired"]              = "Emparelhado";
 
     pt["mp_headphone_section"]    = "Neste fone de ouvido";
     pt["mp_pc_section"]           = "Emparelhado com este computador";
@@ -205,6 +207,7 @@ void I18nManager::_initTranslations() {
     es["active"]              = "Activo";
     es["connect"]             = "Conectar";
     es["available"]           = "Disponible";
+    es["paired"]              = "Emparejado";
 
     es["mp_headphone_section"]    = "En este auricular";
     es["mp_pc_section"]           = "Emparejado con este ordenador";
@@ -267,6 +270,7 @@ void I18nManager::_initTranslations() {
     de["active"]              = "Aktiv";
     de["connect"]             = "Verbinden";
     de["available"]           = "Verfügbar";
+    de["paired"]              = "Gekoppelt";
 
     de["mp_headphone_section"]    = "Auf diesem Kopfhörer";
     de["mp_pc_section"]           = "Mit diesem Computer gekoppelt";
@@ -329,6 +333,7 @@ void I18nManager::_initTranslations() {
     fr["active"]              = "Actif";
     fr["connect"]             = "Connecter";
     fr["available"]           = "Disponible";
+    fr["paired"]              = "Associé";
 
     fr["mp_headphone_section"]    = "Sur ce casque";
     fr["mp_pc_section"]           = "Associé à cet ordinateur";
@@ -391,6 +396,7 @@ void I18nManager::_initTranslations() {
     ja["active"]              = "接続中";
     ja["connect"]             = "接続";
     ja["available"]           = "利用可能";
+    ja["paired"]              = "ペアリング済み";
 
     ja["mp_headphone_section"]    = "このヘッドホンに保存済み";
     ja["mp_pc_section"]           = "このコンピューターとペアリング済み";
