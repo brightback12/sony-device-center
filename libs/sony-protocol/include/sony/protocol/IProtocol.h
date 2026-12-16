@@ -1,6 +1,8 @@
 #pragma once
 
+#include "PeripheralTypes.h"
 #include "SemanticTypes.h"
+#include "SonyError.h"
 #include <string>
 #include <vector>
 
@@ -44,6 +46,28 @@ public:
 
     virtual bool getAdaptiveVolume() = 0;
     virtual void setAdaptiveVolume(bool enabled) = 0;
+
+    // MDR v2 Table 2 peripheral (multipoint) device management. V1 devices and
+    // V2 devices without the advertised Table 2 functions keep these defaults.
+    [[nodiscard]] virtual bool table2Supported() const noexcept { return false; }
+    [[nodiscard]] virtual Table2Capabilities table2Capabilities() const { return {}; }
+
+    virtual PeripheralList getPeripheralDevices() {
+        throw SonyException(SonyErrorCode::Unsupported,
+                            "Peripheral device management is not supported by this device");
+    }
+    virtual PeripheralActionResult connectPeripheral(const std::string& /*address*/) {
+        throw SonyException(SonyErrorCode::Unsupported,
+                            "Peripheral device management is not supported by this device");
+    }
+    virtual PeripheralActionResult disconnectPeripheral(const std::string& /*address*/) {
+        throw SonyException(SonyErrorCode::Unsupported,
+                            "Peripheral device management is not supported by this device");
+    }
+    virtual SourceSwitchResult switchPeripheralPlayback(const std::string& /*address*/) {
+        throw SonyException(SonyErrorCode::Unsupported,
+                            "Peripheral source switching is not supported by this device");
+    }
 };
 
 } // namespace sony::protocol

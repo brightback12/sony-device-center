@@ -1,5 +1,6 @@
 #include "sony/core/JsonProtocol.h"
 #include "sony/protocol/EqualizerPresets.h"
+#include "sony/transport/PlatformTransport.h"
 #include <cctype>
 namespace sony::core {
 using Json = JsonProtocol::Json;
@@ -12,6 +13,20 @@ int integer(const Json& params, const char* name, int lo, int hi) {
     return v.get<int>();
 }
 void supported(bool yes) { if (!yes) throw SonyException(SonyErrorCode::Unsupported, "Feature not supported by this device"); }
+// Same validation/normalization the existing "connect" method applies: exactly
+// AA:BB:CC:DD:EE:FF, returned in uppercase.
+std::string macAddress(std::string address) {
+    if (address.size() != 17) throw std::invalid_argument("Expected a Bluetooth address in AA:BB:CC:DD:EE:FF format");
+    for (size_t i = 0; i < address.size(); ++i) {
+        if (i % 3 == 2 ? address[i] != ':' : !std::isxdigit(static_cast<unsigned char>(address[i])))
+            throw std::invalid_argument("Invalid Bluetooth address");
+        address[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(address[i])));
+    }
+    return address;
+}
+std::string peripheralAddress(const Json& params) {
+    return macAddress(params.at("address").get<std::string>());
+}
 }
 Json JsonProtocol::snapshot(IDeviceService& service) {
     const bool connected = service.isConnected();
@@ -23,6 +38,14 @@ Json JsonProtocol::snapshot(IDeviceService& service) {
         features[name] = {{"availability", !connected && status.availability == "valid" ? "stale" : status.availability},
             {"lastSuccessMs", status.lastSuccessMs}, {"error", status.error}};
     }
+    Json peripheralDevices = Json::array();
+    for (const auto& d : s->peripherals) {
+        peripheralDevices.push_back({
+            {"address", d.address}, {"name", d.name}, {"slot", static_cast<int>(d.slot)},
+            {"connected", d.slot != 0},
+            {"playing", d.slot != 0 && d.slot == s->playbackRightSlot},
+            {"classOfDevice", d.classOfDevice}, {"hasClassOfDevice", d.hasClassOfDevice}});
+    }
     return {
         {"connected", connected}, {"connectionState", service.connectionState()},
         {"address", service.selectedAddress()}, {"name", dev ? dev->name() : ""},
@@ -30,7 +53,8 @@ Json JsonProtocol::snapshot(IDeviceService& service) {
         {"capabilities", {{"anc", c.noiseCancelling}, {"ambient", c.ambientSound}, {"focusOnVoice", c.focusOnVoice},
             {"equalizer", c.equalizer}, {"clearBass", c.clearBass}, {"tenBandEqualizer", c.tenBandEqualizer},
             {"dsee", c.dsee}, {"battery", c.battery},
-            {"speakToChat", c.speakToChat}, {"adaptiveVolume", c.adaptiveVolume}, {"autoPowerOff", c.autoPowerOff}}},
+            {"speakToChat", c.speakToChat}, {"adaptiveVolume", c.adaptiveVolume}, {"autoPowerOff", c.autoPowerOff},
+            {"table2", c.table2}, {"peripheralManagement", c.peripheralManagement}, {"sourceSwitch", c.sourceSwitch}}},
         {"features", features},
         {"battery", {{"main", optional(s->battery.main)}, {"left", optional(s->battery.left)}, {"right", optional(s->battery.right)},
             {"case", optional(s->battery.caseBattery)}, {"charging", s->battery.charging}}},
@@ -41,7 +65,11 @@ Json JsonProtocol::snapshot(IDeviceService& service) {
             {"clearBass", s->equalizer.clearBass}, {"bands", s->equalizer.bands}}},
         {"dsee", s->dsee}, {"speakToChat", s->speakToChat}, {"adaptiveVolume", s->adaptiveVolume},
         {"autoPowerOff", s->autoPowerOff}, {"codec", s->codec.empty() ? "Unknown" : s->codec},
-        {"firmware", s->firmware.empty() ? "Unknown" : s->firmware}
+        {"firmware", s->firmware.empty() ? "Unknown" : s->firmware},
+        {"localAdapterAddress", transport::localAdapterAddress()},
+        {"playbackRightSlot", static_cast<int>(s->playbackRightSlot)},
+        {"peripheralListLoaded", s->peripheralListLoaded},
+        {"peripheralDevices", std::move(peripheralDevices)}
     };
 }
 Json JsonProtocol::execute(const Json& request, IDeviceService& service) {
@@ -107,6 +135,22 @@ Json JsonProtocol::execute(const Json& request, IDeviceService& service) {
             else if (method == "speakToChat") { supported(c.speakToChat); dev->setSpeakToChat(params.at("enabled").get<bool>()); }
             else if (method == "adaptiveVolume") { supported(c.adaptiveVolume); dev->setAdaptiveVolume(params.at("enabled").get<bool>()); }
             else if (method == "autoPowerOff") { supported(c.autoPowerOff); dev->setAutoPowerOff(integer(params, "index", 0, 5)); }
+            // Headphone-remembered devices (MDR v2 Table 2). Unpaired/unknown
+            // capabilities answer Unsupported instead of sending any frame.
+            else if (method == "peripheralRefresh") { supported(c.peripheralManagement); dev->refreshPeripheralDevices(); }
+            else if (method == "peripheralConnect") { supported(c.peripheralManagement); dev->connectPeripheral(peripheralAddress(params)); }
+            else if (method == "peripheralDisconnect") { supported(c.peripheralManagement); dev->disconnectPeripheral(peripheralAddress(params)); }
+            else if (method == "peripheralSwitchPlayback") { supported(c.sourceSwitch); dev->switchPeripheralPlayback(peripheralAddress(params)); }
+            else if (method == "peripheralSwitch") {
+                supported(c.peripheralManagement);
+                const auto address = peripheralAddress(params);
+                std::string replace;
+                if (params.contains("replace") && !params["replace"].is_null()) {
+                    replace = params["replace"].get<std::string>();
+                    if (!replace.empty()) replace = macAddress(replace);
+                }
+                dev->switchToPeripheral(address, replace);
+            }
             else throw std::invalid_argument("Unknown method: " + method);
             data = snapshot(service);
         }

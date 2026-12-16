@@ -21,6 +21,7 @@ public:
     using EqualizerHandler = std::function<void(const EqualizerChanged&)>;
     using ConnectionHandler = std::function<void(const ConnectionChanged&)>;
     using DeviceStateHandler = std::function<void(const DeviceStateChanged&)>;
+    using PeripheralListHandler = std::function<void(const PeripheralListChanged&)>;
 
     DeviceEventDispatcher() = default;
     ~DeviceEventDispatcher() = default;
@@ -33,6 +34,7 @@ public:
     SubscriptionId onEqualizerChanged(EqualizerHandler handler);
     SubscriptionId onConnectionChanged(ConnectionHandler handler);
     SubscriptionId onStateChanged(DeviceStateHandler handler);
+    SubscriptionId onPeripheralListChanged(PeripheralListHandler handler);
 
     void removeListener(SubscriptionId id);
     void clear();
@@ -42,6 +44,7 @@ public:
     void dispatch(const EqualizerChanged& evt);
     void dispatch(const ConnectionChanged& evt);
     void dispatch(const DeviceStateChanged& evt);
+    void dispatch(const PeripheralListChanged& evt);
 
     // Parses an incoming unsolicited frame/payload, mutates the state, and dispatches events.
     // Returns true if the notification was recognized and handled.
@@ -57,6 +60,7 @@ private:
     std::unordered_map<SubscriptionId, EqualizerHandler> _equalizerHandlers;
     std::unordered_map<SubscriptionId, ConnectionHandler> _connectionHandlers;
     std::unordered_map<SubscriptionId, DeviceStateHandler> _stateHandlers;
+    std::unordered_map<SubscriptionId, PeripheralListHandler> _peripheralListHandlers;
 };
 
 } // namespace sony::protocol

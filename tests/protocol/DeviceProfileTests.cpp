@@ -28,6 +28,10 @@ TEST_CASE("DeviceProfileRegistry: identifies model from advertised device names"
 
     REQUIRE(DeviceProfileRegistry::identifyModel("ULT WEAR") == SonyModel::ULTWear);
     REQUIRE(DeviceProfileRegistry::identifyModel("WH-ULT900N") == SonyModel::ULTWear);
+    // Real WH-ULT900N capture advertises the Bluetooth name "Sony ULT"; without
+    // this it fell through to the V1 fallback profile and never handshook V2.
+    REQUIRE(DeviceProfileRegistry::identifyModel("Sony ULT") == SonyModel::ULTWear);
+    REQUIRE(DeviceProfileRegistry::identifyModel("SONY ULT") == SonyModel::ULTWear);
 
     REQUIRE(DeviceProfileRegistry::identifyModel("LinkBuds S") == SonyModel::LinkBudsS);
     REQUIRE(DeviceProfileRegistry::identifyModel("WF-LS900N") == SonyModel::LinkBudsS);

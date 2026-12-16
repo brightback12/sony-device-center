@@ -82,6 +82,28 @@ void I18nManager::_initTranslations() {
     en["connect"]             = "Connect";
     en["available"]           = "Available";
 
+    en["mp_headphone_section"]    = "On this headphone";
+    en["mp_pc_section"]           = "Paired with this computer";
+    en["mp_connected_count"]      = "%1 of 2 connected";
+    en["mp_refresh"]              = "Refresh";
+    en["mp_status_playing"]       = "Playing";
+    en["mp_status_connected_slot"] = "Connected · slot %1";
+    en["mp_status_paired"]        = "Paired";
+    en["mp_this_pc"]              = "This PC";
+    en["mp_switch_playback"]      = "Switch playback here";
+    en["mp_switch_to_device"]     = "Switch to this device";
+    en["mp_disconnect"]           = "Disconnect";
+    en["mp_empty_loaded"]         = "No saved devices reported by the headphone — Refresh";
+    en["mp_empty_loading"]        = "Reading devices from the headphone…";
+    en["mp_cancel"]               = "Cancel";
+    en["mp_continue"]             = "Continue";
+    en["mp_disconnect_title"]     = "Disconnect %1?";
+    en["mp_disconnect_body"]      = "This may drop the app's control link if it is this PC.";
+    en["mp_switch_title"]         = "Switch to %1?";
+    en["mp_switch_warning"]       = "Two devices are already connected. Connecting will disconnect the device you select below.";
+    en["mp_replace_prompt"]       = "Choose the device to disconnect:";
+    en["mp_recommended"]          = "Recommended";
+
     // Português (pt_BR)
     auto& pt = _strings["pt_BR"];
     pt["nav_overview"]        = "Visão Geral";
@@ -121,6 +143,28 @@ void I18nManager::_initTranslations() {
     pt["active"]              = "Ativo";
     pt["connect"]             = "Conectar";
     pt["available"]           = "Disponível";
+
+    pt["mp_headphone_section"]    = "Neste fone de ouvido";
+    pt["mp_pc_section"]           = "Emparelhado com este computador";
+    pt["mp_connected_count"]      = "%1 de 2 conectados";
+    pt["mp_refresh"]              = "Atualizar";
+    pt["mp_status_playing"]       = "Reproduzindo";
+    pt["mp_status_connected_slot"] = "Conectado · vaga %1";
+    pt["mp_status_paired"]        = "Emparelhado";
+    pt["mp_this_pc"]              = "Este PC";
+    pt["mp_switch_playback"]      = "Reproduzir neste dispositivo";
+    pt["mp_switch_to_device"]     = "Alternar para este dispositivo";
+    pt["mp_disconnect"]           = "Desconectar";
+    pt["mp_empty_loaded"]         = "Nenhum dispositivo salvo informado pelo fone — Atualizar";
+    pt["mp_empty_loading"]        = "Lendo dispositivos do fone de ouvido…";
+    pt["mp_cancel"]               = "Cancelar";
+    pt["mp_continue"]             = "Continuar";
+    pt["mp_disconnect_title"]     = "Desconectar %1?";
+    pt["mp_disconnect_body"]      = "Isso pode interromper o link de controle do aplicativo se for este PC.";
+    pt["mp_switch_title"]         = "Alternar para %1?";
+    pt["mp_switch_warning"]       = "Dois dispositivos já estão conectados. A conexão desconectará o dispositivo selecionado abaixo.";
+    pt["mp_replace_prompt"]       = "Escolha o dispositivo para desconectar:";
+    pt["mp_recommended"]          = "Recomendado";
 
     // Español (es)
     auto& es = _strings["es"];
@@ -162,6 +206,28 @@ void I18nManager::_initTranslations() {
     es["connect"]             = "Conectar";
     es["available"]           = "Disponible";
 
+    es["mp_headphone_section"]    = "En este auricular";
+    es["mp_pc_section"]           = "Emparejado con este ordenador";
+    es["mp_connected_count"]      = "%1 de 2 conectados";
+    es["mp_refresh"]              = "Actualizar";
+    es["mp_status_playing"]       = "Reproduciendo";
+    es["mp_status_connected_slot"] = "Conectado · ranura %1";
+    es["mp_status_paired"]        = "Emparejado";
+    es["mp_this_pc"]              = "Este PC";
+    es["mp_switch_playback"]      = "Reproducir en este dispositivo";
+    es["mp_switch_to_device"]     = "Cambiar a este dispositivo";
+    es["mp_disconnect"]           = "Desconectar";
+    es["mp_empty_loaded"]         = "El auricular no informa de dispositivos guardados — Actualiza";
+    es["mp_empty_loading"]        = "Leyendo dispositivos del auricular…";
+    es["mp_cancel"]               = "Cancelar";
+    es["mp_continue"]             = "Continuar";
+    es["mp_disconnect_title"]     = "¿Desconectar %1?";
+    es["mp_disconnect_body"]      = "Esto puede cortar el enlace de control de la aplicación si es este PC.";
+    es["mp_switch_title"]         = "¿Cambiar a %1?";
+    es["mp_switch_warning"]       = "Ya hay dos dispositivos conectados. Al conectar se desconectará el dispositivo que selecciones abajo.";
+    es["mp_replace_prompt"]       = "Elige el dispositivo que se desconectará:";
+    es["mp_recommended"]          = "Recomendado";
+
     // Deutsch (de)
     auto& de = _strings["de"];
     de["nav_overview"]        = "Übersicht";
@@ -201,6 +267,28 @@ void I18nManager::_initTranslations() {
     de["active"]              = "Aktiv";
     de["connect"]             = "Verbinden";
     de["available"]           = "Verfügbar";
+
+    de["mp_headphone_section"]    = "Auf diesem Kopfhörer";
+    de["mp_pc_section"]           = "Mit diesem Computer gekoppelt";
+    de["mp_connected_count"]      = "%1 von 2 verbunden";
+    de["mp_refresh"]              = "Aktualisieren";
+    de["mp_status_playing"]       = "Wiedergabe läuft";
+    de["mp_status_connected_slot"] = "Verbunden · Platz %1";
+    de["mp_status_paired"]        = "Gekoppelt";
+    de["mp_this_pc"]              = "Dieser PC";
+    de["mp_switch_playback"]      = "Wiedergabe hierhin wechseln";
+    de["mp_switch_to_device"]     = "Zu diesem Gerät wechseln";
+    de["mp_disconnect"]           = "Trennen";
+    de["mp_empty_loaded"]         = "Keine gespeicherten Geräte vom Kopfhörer gemeldet — Aktualisieren";
+    de["mp_empty_loading"]        = "Geräte werden vom Kopfhörer gelesen…";
+    de["mp_cancel"]               = "Abbrechen";
+    de["mp_continue"]             = "Weiter";
+    de["mp_disconnect_title"]     = "%1 trennen?";
+    de["mp_disconnect_body"]      = "Dadurch kann die Steuerungsverbindung der App gekappt werden, wenn es dieser PC ist.";
+    de["mp_switch_title"]         = "Zu %1 wechseln?";
+    de["mp_switch_warning"]       = "Zwei Geräte sind bereits verbunden. Beim Verbinden wird das unten ausgewählte Gerät getrennt.";
+    de["mp_replace_prompt"]       = "Wählen Sie das zu trennende Gerät:";
+    de["mp_recommended"]          = "Empfohlen";
 
     // Français (fr)
     auto& fr = _strings["fr"];
@@ -242,6 +330,28 @@ void I18nManager::_initTranslations() {
     fr["connect"]             = "Connecter";
     fr["available"]           = "Disponible";
 
+    fr["mp_headphone_section"]    = "Sur ce casque";
+    fr["mp_pc_section"]           = "Associé à cet ordinateur";
+    fr["mp_connected_count"]      = "%1 sur 2 connectés";
+    fr["mp_refresh"]              = "Actualiser";
+    fr["mp_status_playing"]       = "Lecture en cours";
+    fr["mp_status_connected_slot"] = "Connecté · emplacement %1";
+    fr["mp_status_paired"]        = "Associé";
+    fr["mp_this_pc"]              = "Ce PC";
+    fr["mp_switch_playback"]      = "Lire sur cet appareil";
+    fr["mp_switch_to_device"]     = "Basculer vers cet appareil";
+    fr["mp_disconnect"]           = "Déconnecter";
+    fr["mp_empty_loaded"]         = "Aucun appareil enregistré signalé par le casque — Actualisez";
+    fr["mp_empty_loading"]        = "Lecture des appareils depuis le casque…";
+    fr["mp_cancel"]               = "Annuler";
+    fr["mp_continue"]             = "Continuer";
+    fr["mp_disconnect_title"]     = "Déconnecter %1 ?";
+    fr["mp_disconnect_body"]      = "Cela peut couper la liaison de contrôle de l'application s'il s'agit de ce PC.";
+    fr["mp_switch_title"]         = "Basculer vers %1 ?";
+    fr["mp_switch_warning"]       = "Deux appareils sont déjà connectés. La connexion déconnectera l'appareil sélectionné ci-dessous.";
+    fr["mp_replace_prompt"]       = "Choisissez l'appareil à déconnecter :";
+    fr["mp_recommended"]          = "Recommandé";
+
     // 日本語 (ja)
     auto& ja = _strings["ja"];
     ja["nav_overview"]        = "概要";
@@ -281,6 +391,28 @@ void I18nManager::_initTranslations() {
     ja["active"]              = "接続中";
     ja["connect"]             = "接続";
     ja["available"]           = "利用可能";
+
+    ja["mp_headphone_section"]    = "このヘッドホンに保存済み";
+    ja["mp_pc_section"]           = "このコンピューターとペアリング済み";
+    ja["mp_connected_count"]      = "2台中%1台接続中";
+    ja["mp_refresh"]              = "更新";
+    ja["mp_status_playing"]       = "再生中";
+    ja["mp_status_connected_slot"] = "接続済み · スロット%1";
+    ja["mp_status_paired"]        = "ペアリング済み";
+    ja["mp_this_pc"]              = "このPC";
+    ja["mp_switch_playback"]      = "このデバイスで再生";
+    ja["mp_switch_to_device"]     = "このデバイスに切り替え";
+    ja["mp_disconnect"]           = "切断";
+    ja["mp_empty_loaded"]         = "ヘッドホンから保存済みデバイスが報告されていません — 更新してください";
+    ja["mp_empty_loading"]        = "ヘッドホンからデバイスを読み取っています…";
+    ja["mp_cancel"]               = "キャンセル";
+    ja["mp_continue"]             = "続行";
+    ja["mp_disconnect_title"]     = "%1を切断しますか？";
+    ja["mp_disconnect_body"]      = "このPCの場合、アプリの制御リンクが切断される可能性があります。";
+    ja["mp_switch_title"]         = "%1に切り替えますか？";
+    ja["mp_switch_warning"]       = "すでに2台のデバイスが接続されています。接続すると、下で選択したデバイスが切断されます。";
+    ja["mp_replace_prompt"]       = "切断するデバイスを選択:";
+    ja["mp_recommended"]          = "おすすめ";
 }
 
 } // namespace sony::devicecenter

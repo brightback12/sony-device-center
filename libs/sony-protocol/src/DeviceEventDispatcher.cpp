@@ -1,4 +1,5 @@
 #include "sony/protocol/DeviceEventDispatcher.h"
+#include "sony/protocol/ProtocolV2Table2.h"
 #include <algorithm>
 #include "NoiseControlCodec.h"
 
@@ -39,6 +40,13 @@ DeviceEventDispatcher::SubscriptionId DeviceEventDispatcher::onStateChanged(Devi
     return id;
 }
 
+DeviceEventDispatcher::SubscriptionId DeviceEventDispatcher::onPeripheralListChanged(PeripheralListHandler handler) {
+    std::lock_guard lock(_mutex);
+    auto id = _nextId++;
+    _peripheralListHandlers[id] = std::move(handler);
+    return id;
+}
+
 void DeviceEventDispatcher::removeListener(SubscriptionId id) {
     std::lock_guard lock(_mutex);
     _batteryHandlers.erase(id);
@@ -46,6 +54,7 @@ void DeviceEventDispatcher::removeListener(SubscriptionId id) {
     _equalizerHandlers.erase(id);
     _connectionHandlers.erase(id);
     _stateHandlers.erase(id);
+    _peripheralListHandlers.erase(id);
 }
 
 void DeviceEventDispatcher::clear() {
@@ -55,6 +64,7 @@ void DeviceEventDispatcher::clear() {
     _equalizerHandlers.clear();
     _connectionHandlers.clear();
     _stateHandlers.clear();
+    _peripheralListHandlers.clear();
 }
 
 void DeviceEventDispatcher::dispatch(const BatteryChanged& evt) {
@@ -127,7 +137,36 @@ void DeviceEventDispatcher::dispatch(const DeviceStateChanged& evt) {
     }
 }
 
+void DeviceEventDispatcher::dispatch(const PeripheralListChanged& evt) {
+    std::vector<PeripheralListHandler> handlers;
+    {
+        std::lock_guard lock(_mutex);
+        handlers.reserve(_peripheralListHandlers.size());
+        for (const auto& [id, h] : _peripheralListHandlers) {
+            handlers.push_back(h);
+        }
+    }
+    for (const auto& h : handlers) {
+        if (h) h(evt);
+    }
+}
+
 bool DeviceEventDispatcher::parseNotification(const SonyFrame& frame, DeviceState& inOutState) {
+    if (frame.type == DataType::DataMdrNo2) {
+        // Table 2 notifications update state only; the caller dispatches the
+        // PeripheralListChanged/DeviceStateChanged events under its own lock.
+        if (frame.payload.empty() || frame.payload[0] != 0x39) {
+            return false;
+        }
+        const auto list = ProtocolV2Table2::decodePeripheralList(frame.payload);
+        if (!list.has_value()) {
+            return false;
+        }
+        inOutState.peripherals = list->devices;
+        inOutState.playbackRightSlot = list->playbackRightSlot;
+        inOutState.peripheralListLoaded = true;
+        return true;
+    }
     return parseNotificationPayload(frame.payload, inOutState);
 }
 

@@ -36,6 +36,41 @@ ApplicationWindow {
         return controller.t(key)
     }
 
+    // Headphone-remembered device helpers. Called from bindings, so reading
+    // controller properties here keeps those bindings reactive.
+    function isLocalAdapter(address) {
+        return controller.localAdapterAddress !== "" &&
+            String(address).toLowerCase() === controller.localAdapterAddress.toLowerCase()
+    }
+    function peripheralDisplayName(device) {
+        return device && device.name && device.name.length ? device.name : (device ? device.address : "")
+    }
+    function connectedPeripheralCount() {
+        var devices = controller.peripheralDevices
+        var count = 0
+        for (var i = 0; i < devices.length; ++i)
+            if (devices[i].connected) ++count
+        return count
+    }
+    function connectedPeripheralDevices() {
+        var devices = controller.peripheralDevices
+        var result = []
+        for (var i = 0; i < devices.length; ++i)
+            if (devices[i].connected) result.push(devices[i])
+        return result
+    }
+    function recommendedReplaceAddress() {
+        var devices = controller.peripheralDevices
+        var fallback = ""
+        for (var i = 0; i < devices.length; ++i) {
+            var d = devices[i]
+            if (!d.connected || window.isLocalAdapter(d.address)) continue
+            if (!d.playing) return d.address
+            if (fallback === "") fallback = d.address
+        }
+        return fallback
+    }
+
     // ==========================================================
     // DESIGN TOKENS
     // Every color in this file comes from here. No orphan hex.
@@ -115,6 +150,7 @@ ApplicationWindow {
         sliders:    "M6 21v-6.4 M6 11.2V3 M12 21v-9.6 M12 8V3 M18 21v-4 M18 13.6V3 M3.6 13h4.8 M9.6 10h4.8 M15.6 15h4.8",
         sparkle:    "M11 3l1.7 4.9L17.6 9.6 12.7 11.3 11 16.2 9.3 11.3 4.4 9.6 9.3 7.9z M18 15.4l.75 2.1 2.1.75-2.1.75-.75 2.1-.75-2.1-2.1-.75 2.1-.75z",
         swap:       "M4 8.5h13l-3.4-3.4 M20 15.5H7l3.4 3.4",
+        refresh:    "M21 12a9 9 0 1 1-2.64-6.36 M21 3v6h-6",
         power:      "M12 3.5v8 M6.6 6.6a7.6 7.6 0 1 0 10.8 0",
         bolt:       "M13.2 2.5L4.8 13.4h6.3l-1.3 8.1 8.4-10.9h-6.3z",
         bluetooth:  "M7.5 7.5L16.5 13.4 12 17V3.6l4.5 3.6-9 6",
@@ -1794,12 +1830,260 @@ ApplicationWindow {
                     anchors.margins: 36
                     spacing: 22
 
+                    // Headphone-remembered devices (multipoint peripheral list)
+                    ColumnLayout {
+                        visible: controller.hasPeripheralManagement && controller.connected
+                        Layout.fillWidth: true
+                        spacing: 11
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            Text {
+                                textFormat: Text.PlainText
+                                text: window.tr("mp_headphone_section")
+                                color: window.txt
+                                font.pixelSize: 20
+                                font.weight: Font.DemiBold
+                                font.letterSpacing: -0.3
+                            }
+
+                            Rectangle {
+                                Layout.preferredWidth: countLabel.implicitWidth + 18
+                                Layout.preferredHeight: 24
+                                radius: 12
+                                color: window.surfaceSunk
+                                border.width: 1
+                                border.color: window.line
+
+                                Text {
+                                    id: countLabel
+                                    anchors.centerIn: parent
+                                    textFormat: Text.PlainText
+                                    text: window.tr("mp_connected_count").arg(window.connectedPeripheralCount())
+                                    color: window.txtDim
+                                    font.pixelSize: 11
+                                    font.weight: Font.Medium
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            PillButton {
+                                compact: true
+                                text: window.tr("mp_refresh")
+                                glyphPath: window.icons.refresh
+                                enabled: !controller.busy
+                                opacity: enabled ? 1.0 : 0.6
+                                onClicked: controller.refreshPeripheralDevices()
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            visible: controller.peripheralDevices.length > 0
+
+                            Repeater {
+                                model: controller.peripheralDevices
+
+                                delegate: Card {
+                                    id: peripheralCard
+                                    required property var modelData
+                                    readonly property bool isConnected: !!modelData.connected
+                                    readonly property bool isPlaying: !!modelData.playing
+                                    readonly property bool isThisPc: window.isLocalAdapter(modelData.address)
+                                    readonly property string displayName: window.peripheralDisplayName(modelData)
+
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 80
+                                    active: isPlaying
+                                    hovered: peripheralHover.hovered
+
+                                    HoverHandler { id: peripheralHover }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 20
+                                        anchors.rightMargin: 20
+                                        spacing: 16
+
+                                        Rectangle {
+                                            Layout.preferredWidth: 46
+                                            Layout.preferredHeight: 46
+                                            radius: 14
+                                            color: peripheralCard.isPlaying
+                                                 ? Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.18)
+                                                 : window.surfaceSunk
+                                            border.width: 1
+                                            border.color: peripheralCard.isPlaying
+                                                        ? Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.5)
+                                                        : window.line
+
+                                            Glyph {
+                                                anchors.centerIn: parent
+                                                path: window.icons.headphones
+                                                size: 21
+                                                color: peripheralCard.isPlaying ? window.accentSoft : window.txtFaint
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 3
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 8
+
+                                                Text {
+                                                    textFormat: Text.PlainText
+                                                    Layout.fillWidth: true
+                                                    text: peripheralCard.displayName
+                                                    color: window.txt
+                                                    font.pixelSize: 15
+                                                    font.weight: Font.DemiBold
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                Rectangle {
+                                                    visible: peripheralCard.isThisPc
+                                                    Layout.preferredWidth: pcBadgeLabel.implicitWidth + 16
+                                                    Layout.preferredHeight: 22
+                                                    radius: 11
+                                                    color: Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.16)
+                                                    border.width: 1
+                                                    border.color: Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.5)
+
+                                                    Text {
+                                                        id: pcBadgeLabel
+                                                        anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
+                                                        text: window.tr("mp_this_pc")
+                                                        color: window.accentSoft
+                                                        font.pixelSize: 10
+                                                        font.weight: Font.DemiBold
+                                                    }
+                                                }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 7
+
+                                                Rectangle {
+                                                    Layout.preferredWidth: 6
+                                                    Layout.preferredHeight: 6
+                                                    radius: 3
+                                                    color: peripheralCard.isPlaying ? window.accent
+                                                         : peripheralCard.isConnected ? window.success : window.txtFaint
+                                                }
+
+                                                Text {
+                                                    textFormat: Text.PlainText
+                                                    text: peripheralCard.isPlaying ? window.tr("mp_status_playing")
+                                                        : peripheralCard.isConnected
+                                                            ? window.tr("mp_status_connected_slot").arg(peripheralCard.modelData.slot)
+                                                            : window.tr("mp_status_paired")
+                                                    color: peripheralCard.isPlaying ? window.accentSoft
+                                                         : peripheralCard.isConnected ? window.success : window.txtFaint
+                                                    font.pixelSize: 11
+                                                    font.weight: Font.Medium
+                                                }
+
+                                                Text {
+                                                    textFormat: Text.PlainText
+                                                    Layout.fillWidth: true
+                                                    text: "·  " + peripheralCard.modelData.address
+                                                    color: window.txtFaint
+                                                    font.pixelSize: 11
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+                                        }
+
+                                        RowLayout {
+                                            spacing: 8
+                                            Layout.alignment: Qt.AlignVCenter
+
+                                            PillButton {
+                                                visible: peripheralCard.isConnected && !peripheralCard.isPlaying && controller.hasSourceSwitch
+                                                compact: true
+                                                text: window.tr("mp_switch_playback")
+                                                glyphPath: window.icons.swap
+                                                enabled: !controller.busy
+                                                opacity: enabled ? 1.0 : 0.6
+                                                onClicked: controller.switchPeripheralPlayback(peripheralCard.modelData.address)
+                                            }
+
+                                            PillButton {
+                                                visible: !peripheralCard.isConnected
+                                                compact: true
+                                                text: window.tr("mp_switch_to_device")
+                                                glyphPath: window.icons.swap
+                                                enabled: !controller.busy
+                                                opacity: enabled ? 1.0 : 0.6
+                                                onClicked: {
+                                                    if (window.connectedPeripheralCount() < 2) {
+                                                        controller.switchToPeripheral(peripheralCard.modelData.address, "")
+                                                    } else {
+                                                        switchDialog.targetAddress = peripheralCard.modelData.address
+                                                        switchDialog.targetName = peripheralCard.displayName
+                                                        switchDialog.replaceAddress = window.recommendedReplaceAddress()
+                                                        switchDialog.open()
+                                                    }
+                                                }
+                                            }
+
+                                            PillButton {
+                                                visible: peripheralCard.isConnected && !peripheralCard.isThisPc
+                                                compact: true
+                                                text: window.tr("mp_disconnect")
+                                                enabled: !controller.busy
+                                                opacity: enabled ? 1.0 : 0.6
+                                                onClicked: {
+                                                    disconnectDialog.deviceAddress = peripheralCard.modelData.address
+                                                    disconnectDialog.deviceName = peripheralCard.displayName
+                                                    disconnectDialog.open()
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            visible: controller.peripheralDevices.length === 0
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 64
+                            radius: 16
+                            color: window.surfaceSunk
+                            border.width: 1
+                            border.color: window.line
+
+                            Text {
+                                anchors.fill: parent
+                                anchors.leftMargin: 20
+                                anchors.rightMargin: 20
+                                textFormat: Text.PlainText
+                                verticalAlignment: Text.AlignVCenter
+                                wrapMode: Text.Wrap
+                                color: window.txtFaint
+                                font.pixelSize: 12
+                                text: controller.peripheralListLoaded ? window.tr("mp_empty_loaded") : window.tr("mp_empty_loading")
+                            }
+                        }
+                    }
+
+                    // Devices paired with this computer through the OS
                     ColumnLayout {
                         spacing: 5
                         Eyebrow { text: "Easy Switch" }
                         Text {
                             textFormat: Text.PlainText
-                            text: "Paired Devices"
+                            text: window.tr("mp_pc_section")
                             color: window.txt
                             font.pixelSize: 28
                             font.weight: Font.DemiBold
@@ -1909,6 +2193,285 @@ ApplicationWindow {
                     }
 
                     Item { Layout.fillHeight: true }
+                }
+
+                // Confirm replacing one of the two connected devices.
+                Popup {
+                    id: switchDialog
+                    parent: Overlay.overlay
+                    anchors.centerIn: parent
+                    width: Math.min(460, parent ? parent.width - 48 : 460)
+                    modal: true
+                    focus: true
+                    padding: 22
+                    closePolicy: Popup.CloseOnEscape
+                    property string targetAddress: ""
+                    property string targetName: ""
+                    property string replaceAddress: ""
+
+                    background: Rectangle {
+                        radius: 18
+                        color: window.surface
+                        border.width: 1
+                        border.color: window.lineHi
+                    }
+
+                    Overlay.modal: Rectangle { color: Qt.rgba(window.bg.r, window.bg.g, window.bg.b, 0.72) }
+
+                    contentItem: ColumnLayout {
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: window.tr("mp_switch_title").arg(switchDialog.targetName)
+                            color: window.txt
+                            font.pixelSize: 18
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: window.tr("mp_switch_warning")
+                            color: window.txtDim
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            lineHeight: 1.3
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            Layout.topMargin: 4
+                            text: window.tr("mp_replace_prompt")
+                            color: window.txtFaint
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+
+                        Repeater {
+                            model: window.connectedPeripheralDevices()
+
+                            delegate: Rectangle {
+                                id: replaceRow
+                                required property var modelData
+                                readonly property bool isPc: window.isLocalAdapter(modelData.address)
+                                readonly property bool selected: switchDialog.replaceAddress === modelData.address
+                                readonly property bool recommended: window.recommendedReplaceAddress() === modelData.address
+
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 58
+                                radius: 14
+                                color: selected ? Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.16)
+                                     : (replaceHover.hovered && !isPc) ? window.surfaceHi : window.surfaceSunk
+                                border.width: 1
+                                border.color: selected ? Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.75) : window.line
+                                opacity: isPc ? 0.45 : 1.0
+
+                                HoverHandler {
+                                    id: replaceHover
+                                    cursorShape: replaceRow.isPc ? Qt.ArrowCursor : Qt.PointingHandCursor
+                                }
+                                TapHandler {
+                                    onTapped: if (!replaceRow.isPc) switchDialog.replaceAddress = replaceRow.modelData.address
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 14
+                                    anchors.rightMargin: 14
+                                    spacing: 11
+
+                                    Rectangle {
+                                        Layout.preferredWidth: 18
+                                        Layout.preferredHeight: 18
+                                        radius: 9
+                                        color: "transparent"
+                                        border.width: 2
+                                        border.color: replaceRow.selected ? window.accent : window.txtFaint
+
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            width: 8
+                                            height: 8
+                                            radius: 4
+                                            color: window.accent
+                                            visible: replaceRow.selected
+                                        }
+                                    }
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 8
+
+                                            Text {
+                                                textFormat: Text.PlainText
+                                                Layout.fillWidth: true
+                                                text: window.peripheralDisplayName(replaceRow.modelData)
+                                                color: window.txt
+                                                font.pixelSize: 13
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Rectangle {
+                                                visible: replaceRow.isPc
+                                                Layout.preferredWidth: replacePcLabel.implicitWidth + 14
+                                                Layout.preferredHeight: 20
+                                                radius: 10
+                                                color: Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.16)
+                                                border.width: 1
+                                                border.color: Qt.rgba(window.accent.r, window.accent.g, window.accent.b, 0.5)
+
+                                                Text {
+                                                    id: replacePcLabel
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: window.tr("mp_this_pc")
+                                                    color: window.accentSoft
+                                                    font.pixelSize: 9
+                                                    font.weight: Font.DemiBold
+                                                }
+                                            }
+                                        }
+
+                                        Text {
+                                            textFormat: Text.PlainText
+                                            Layout.fillWidth: true
+                                            text: replaceRow.modelData.address
+                                            color: window.txtFaint
+                                            font.pixelSize: 11
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        visible: replaceRow.recommended && !replaceRow.isPc
+                                        Layout.preferredWidth: recommendedLabel.implicitWidth + 14
+                                        Layout.preferredHeight: 20
+                                        radius: 10
+                                        color: Qt.rgba(window.success.r, window.success.g, window.success.b, 0.14)
+                                        border.width: 1
+                                        border.color: Qt.rgba(window.success.r, window.success.g, window.success.b, 0.45)
+
+                                        Text {
+                                            id: recommendedLabel
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: window.tr("mp_recommended")
+                                            color: window.success
+                                            font.pixelSize: 9
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 10
+
+                            Item { Layout.fillWidth: true }
+
+                            PillButton {
+                                compact: true
+                                text: window.tr("mp_cancel")
+                                onClicked: switchDialog.close()
+                            }
+
+                            PillButton {
+                                compact: true
+                                text: window.tr("mp_continue")
+                                active: true
+                                enabled: !controller.busy && switchDialog.replaceAddress !== ""
+                                opacity: enabled ? 1.0 : 0.5
+                                onClicked: {
+                                    controller.switchToPeripheral(switchDialog.targetAddress, switchDialog.replaceAddress)
+                                    switchDialog.close()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Confirm dropping one connected device (or the control link).
+                Popup {
+                    id: disconnectDialog
+                    parent: Overlay.overlay
+                    anchors.centerIn: parent
+                    width: Math.min(420, parent ? parent.width - 48 : 420)
+                    modal: true
+                    focus: true
+                    padding: 22
+                    closePolicy: Popup.CloseOnEscape
+                    property string deviceAddress: ""
+                    property string deviceName: ""
+
+                    background: Rectangle {
+                        radius: 18
+                        color: window.surface
+                        border.width: 1
+                        border.color: window.lineHi
+                    }
+
+                    Overlay.modal: Rectangle { color: Qt.rgba(window.bg.r, window.bg.g, window.bg.b, 0.72) }
+
+                    contentItem: ColumnLayout {
+                        spacing: 12
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: window.tr("mp_disconnect_title").arg(disconnectDialog.deviceName)
+                            color: window.txt
+                            font.pixelSize: 18
+                            font.weight: Font.DemiBold
+                            wrapMode: Text.Wrap
+                        }
+
+                        Text {
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            text: window.tr("mp_disconnect_body")
+                            color: window.txtDim
+                            font.pixelSize: 12
+                            wrapMode: Text.WordWrap
+                            lineHeight: 1.3
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.topMargin: 6
+                            spacing: 10
+
+                            Item { Layout.fillWidth: true }
+
+                            PillButton {
+                                compact: true
+                                text: window.tr("mp_cancel")
+                                onClicked: disconnectDialog.close()
+                            }
+
+                            PillButton {
+                                compact: true
+                                text: window.tr("mp_disconnect")
+                                tint: window.danger
+                                active: true
+                                enabled: !controller.busy
+                                onClicked: {
+                                    controller.peripheralDisconnect(disconnectDialog.deviceAddress)
+                                    disconnectDialog.close()
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

@@ -49,6 +49,19 @@ public:
     void refreshDsee();
     void refreshSettingsStep();
 
+    // Headphone-remembered paired devices (MDR v2 Table 2, multipoint slots).
+    // refreshPeripheralDevices() records failures on the "peripherals" feature
+    // instead of throwing; the action methods throw on failure.
+    void refreshPeripheralDevices();
+    void connectPeripheral(const std::string& address);
+    void disconnectPeripheral(const std::string& address);
+    void switchPeripheralPlayback(const std::string& address);
+    // Connect `targetAddress` (or switch playback to it when already connected).
+    // When both multipoint slots are occupied, `replaceAddress` selects the
+    // connected device to disconnect first; an empty value auto-picks only when
+    // exactly one occupant can be dropped.
+    void switchToPeripheral(const std::string& targetAddress, const std::string& replaceAddress = {});
+
     // Control operations
     void setNoiseControl(const protocol::NoiseControlState& nc);
     void setAnc(bool enabled);
@@ -67,6 +80,18 @@ private:
     void _setupSession();
     void _onNotification(const protocol::SonyFrame& frame);
 
+    void _ensurePeripheralManagement() const;
+    void _ensureSourceSwitch() const;
+    // Blocking Table 2 list read with bounded retries; callers must not hold
+    // _stateMutex. Throws the last SonyException when every attempt fails.
+    protocol::PeripheralList _fetchPeripheralList(int attempts);
+    // Stores a fetched list and dispatches PeripheralListChanged and
+    // DeviceStateChanged. Never holds _stateMutex across protocol calls.
+    void _storePeripheralList(const protocol::PeripheralList& list);
+    // Source-switch with one bounded retry for a transient A2DP race, then a
+    // list read-back; throws the final failure.
+    void _switchPlaybackWithRetry(const std::string& address);
+
     std::shared_ptr<transport::ITransport> _transport;
     SonyProtocolVersion _version;
     std::string _name;
@@ -79,6 +104,9 @@ private:
 
     mutable std::recursive_mutex _stateMutex;
     protocol::DeviceState _state;
+    // Inquired type of the last Table 2 list (0x00/0x02), used to rebuild
+    // PeripheralListChanged from notifications. Guarded by _stateMutex.
+    uint8_t _peripheralInquiredType{0};
     protocol::DeviceEventDispatcher _dispatcher;
 };
 

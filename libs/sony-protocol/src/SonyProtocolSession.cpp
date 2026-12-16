@@ -5,6 +5,28 @@
 
 namespace sony::protocol {
 
+namespace {
+
+bool isDataFrameType(DataType type) noexcept {
+    return type == DataType::DataMdr || type == DataType::DataMdrNo2;
+}
+
+bool frameMatchesExpected(
+    const SonyFrame& frame,
+    DataType expectedType,
+    uint8_t expectedOpcode,
+    int expectedSubtype) noexcept {
+    if (frame.type != expectedType || frame.payload.empty() ||
+        frame.payload[0] != expectedOpcode) {
+        return false;
+    }
+    return expectedSubtype < 0 ||
+           (frame.payload.size() >= 2 &&
+            frame.payload[1] == static_cast<uint8_t>(expectedSubtype));
+}
+
+} // namespace
+
 SonyProtocolSession::SonyProtocolSession(std::unique_ptr<transport::ITransport> transport)
     : _ownedTransport(std::move(transport)), _transport(_ownedTransport.get()) {}
 
@@ -38,7 +60,9 @@ void SonyProtocolSession::start() {
     {
         std::lock_guard lock(_sessionMtx);
         _streamBuffer.clear();
-        _lastSeenDataSeq.reset();
+        for (auto& lastSeen : _lastSeenDataSeq) {
+            lastSeen.reset();
+        }
         _unmatchedFrames.clear();
         _hasAck = false;
         _pendingRequest.reset();
@@ -56,7 +80,9 @@ void SonyProtocolSession::disconnect() noexcept {
     {
         std::lock_guard lock(_sessionMtx);
         _streamBuffer.clear();
-        _lastSeenDataSeq.reset();
+        for (auto& lastSeen : _lastSeenDataSeq) {
+            lastSeen.reset();
+        }
         _unmatchedFrames.clear();
         _pendingRequest.reset();
         _hasAck = false;
@@ -209,7 +235,7 @@ void SonyProtocolSession::_handleDecodedFrame(const SonyFrame& frame) {
         return;
     }
 
-    if (frame.type == DataType::DataMdr) {
+    if (isDataFrameType(frame.type)) {
         Logger::logRx(frame.payload, Logger::describePayload(frame.payload));
 
         // Send ACK back to device with toggled 1-bit sequence
@@ -219,35 +245,35 @@ void SonyProtocolSession::_handleDecodedFrame(const SonyFrame& frame) {
             // Transport might have dropped
         }
 
-        // Check duplicate frame
+        // Check duplicate frame, separately per data frame type
         bool isDuplicate = false;
         {
             std::lock_guard lock(_sessionMtx);
-            if (_lastSeenDataSeq.has_value() && *_lastSeenDataSeq == frame.sequence) {
+            const size_t typeSlot = frame.type == DataType::DataMdrNo2 ? 1 : 0;
+            auto& lastSeen = _lastSeenDataSeq[typeSlot];
+            if (lastSeen.has_value() && *lastSeen == frame.sequence) {
                 isDuplicate = true;
             } else {
-                _lastSeenDataSeq = frame.sequence;
+                lastSeen = frame.sequence;
             }
         }
         if (isDuplicate) {
             return;
         }
 
-        // Check if matching pending request
+        // Check if matching pending request (data type, opcode and subtype)
         bool matchedRequest = false;
         {
             std::lock_guard lock(_sessionMtx);
-            if (_pendingRequest && !_pendingRequest->hasResponse) {
-                if (!frame.payload.empty() && frame.payload[0] == _pendingRequest->expectedOpcode) {
-                    if (_pendingRequest->expectedSubtype < 0 ||
-                        (frame.payload.size() >= 2 && frame.payload[1] == static_cast<uint8_t>(_pendingRequest->expectedSubtype)))
-                    {
-                        _pendingRequest->response = frame;
-                        _pendingRequest->hasResponse = true;
-                        matchedRequest = true;
-                        _responseCv.notify_all();
-                    }
-                }
+            if (_pendingRequest && !_pendingRequest->hasResponse &&
+                frameMatchesExpected(frame,
+                                     _pendingRequest->expectedType,
+                                     _pendingRequest->expectedOpcode,
+                                     _pendingRequest->expectedSubtype)) {
+                _pendingRequest->response = frame;
+                _pendingRequest->hasResponse = true;
+                matchedRequest = true;
+                _responseCv.notify_all();
             }
             if (!matchedRequest) {
                 _unmatchedFrames.push_back(frame);
@@ -322,7 +348,7 @@ void SonyProtocolSession::send(const SonyFrame& frame, std::chrono::milliseconds
     std::unique_lock sendLock(_sendMtx);
 
     SonyFrame toSend = frame;
-    if (toSend.type == DataType::DataMdr) {
+    if (isDataFrameType(toSend.type)) {
         toSend.sequence = nextSequenceNumber();
     }
 
@@ -355,6 +381,17 @@ SonyFrame SonyProtocolSession::sendAndAwaitResponse(
     int retSubtype,
     std::chrono::milliseconds timeout)
 {
+    return sendAndAwaitResponse(
+        request, DataType::DataMdr, retOpcode, retSubtype, timeout);
+}
+
+SonyFrame SonyProtocolSession::sendAndAwaitResponse(
+    const SonyFrame& request,
+    DataType expectedType,
+    uint8_t retOpcode,
+    int retSubtype,
+    std::chrono::milliseconds timeout)
+{
     if (!isConnected()) {
         throw SonyException(SonyErrorCode::Disconnected, "Transport not connected");
     }
@@ -362,7 +399,7 @@ SonyFrame SonyProtocolSession::sendAndAwaitResponse(
     std::unique_lock sendLock(_sendMtx);
 
     SonyFrame toSend = request;
-    if (toSend.type == DataType::DataMdr) {
+    if (isDataFrameType(toSend.type)) {
         toSend.sequence = nextSequenceNumber();
     }
 
@@ -371,6 +408,7 @@ SonyFrame SonyProtocolSession::sendAndAwaitResponse(
         _expectedAckSeq = toSend.sequence;
         _hasAck = false;
         _pendingRequest = PendingRequest{
+            .expectedType = expectedType,
             .expectedOpcode = retOpcode,
             .expectedSubtype = retSubtype,
             .hasResponse = false,
@@ -381,13 +419,11 @@ SonyFrame SonyProtocolSession::sendAndAwaitResponse(
 
         // Check if matching response was already buffered in _unmatchedFrames
         for (auto it = _unmatchedFrames.begin(); it != _unmatchedFrames.end(); ++it) {
-            if (!it->payload.empty() && it->payload[0] == retOpcode) {
-                if (retSubtype < 0 || (it->payload.size() >= 2 && it->payload[1] == static_cast<uint8_t>(retSubtype))) {
-                    _pendingRequest->response = *it;
-                    _pendingRequest->hasResponse = true;
-                    _unmatchedFrames.erase(it);
-                    break;
-                }
+            if (frameMatchesExpected(*it, expectedType, retOpcode, retSubtype)) {
+                _pendingRequest->response = *it;
+                _pendingRequest->hasResponse = true;
+                _unmatchedFrames.erase(it);
+                break;
             }
         }
     }
@@ -410,6 +446,57 @@ SonyFrame SonyProtocolSession::sendAndAwaitResponse(
     }
 
     _hasAck = false;
+    SonyFrame resp = std::move(_pendingRequest->response);
+    _pendingRequest.reset();
+    return resp;
+}
+
+SonyFrame SonyProtocolSession::awaitFrame(
+    DataType expectedType,
+    uint8_t opcode,
+    int retSubtype,
+    std::chrono::milliseconds timeout)
+{
+    if (!isConnected()) {
+        throw SonyException(SonyErrorCode::Disconnected, "Transport not connected");
+    }
+
+    std::unique_lock sendLock(_sendMtx);
+    {
+        std::lock_guard lock(_sessionMtx);
+        for (auto it = _unmatchedFrames.begin(); it != _unmatchedFrames.end(); ++it) {
+            if (frameMatchesExpected(*it, expectedType, opcode, retSubtype)) {
+                SonyFrame buffered = std::move(*it);
+                _unmatchedFrames.erase(it);
+                return buffered;
+            }
+        }
+        _pendingRequest = PendingRequest{
+            .expectedType = expectedType,
+            .expectedOpcode = opcode,
+            .expectedSubtype = retSubtype,
+            .hasResponse = false,
+            .response = {},
+            .hasAck = false,
+            .expectedAckSeq = 0
+        };
+    }
+
+    auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::unique_lock lock(_sessionMtx);
+    bool received = _responseCv.wait_until(lock, deadline, [this] {
+        return !_running.load() || !isConnected() || (_pendingRequest && _pendingRequest->hasResponse);
+    });
+
+    if (!isConnected() || !_running.load()) {
+        _pendingRequest.reset();
+        throw SonyException(SonyErrorCode::Disconnected, "Transport disconnected while waiting for response");
+    }
+    if (!received || !_pendingRequest || !_pendingRequest->hasResponse) {
+        _pendingRequest.reset();
+        throw SonyException(SonyErrorCode::Timeout, "Timeout waiting for response from device");
+    }
+
     SonyFrame resp = std::move(_pendingRequest->response);
     _pendingRequest.reset();
     return resp;

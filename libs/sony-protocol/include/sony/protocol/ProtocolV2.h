@@ -2,7 +2,9 @@
 
 #include "IProtocol.h"
 #include "DeviceProfile.h"
+#include "ProtocolV2Table2.h"
 #include "SonyProtocolSession.h"
+#include <memory>
 #include <mutex>
 
 namespace sony::protocol {
@@ -51,13 +53,23 @@ public:
     bool getAdaptiveVolume() override;
     void setAdaptiveVolume(bool enabled) override;
 
+    [[nodiscard]] bool table2Supported() const noexcept override;
+    [[nodiscard]] Table2Capabilities table2Capabilities() const override;
+    PeripheralList getPeripheralDevices() override;
+    PeripheralActionResult connectPeripheral(const std::string& address) override;
+    PeripheralActionResult disconnectPeripheral(const std::string& address) override;
+    SourceSwitchResult switchPeripheralPlayback(const std::string& address) override;
+
 private:
     SonyProtocolSession& _session;
     std::mutex _mutex;
     bool _tenBandEqualizer;
     NoiseControlLayout _noiseControlLayout;
     bool _detailedBattery;
+    bool _table2Supported{false};
+    std::unique_ptr<ProtocolV2Table2> _table2;
     SonyFrame _queryNoiseControl();
+    ProtocolV2Table2& _requireTable2();
 };
 
 } // namespace sony::protocol

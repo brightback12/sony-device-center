@@ -74,10 +74,19 @@ void DeviceCenterController::_applySnapshot(const QByteArray& data) {
     if (!s.contains("features")) {
         _batteryLevel = -1; _noiseControlMode = "unknown";
         _batteryLeft = _batteryRight = _batteryCase = -1;
-        emit stateChanged(); return;
+        _capabilities = QJsonObject();
+        _peripheralDevices.clear();
+        _localAdapterAddress.clear();
+        _playbackRightSlot = 0;
+        _peripheralListLoaded = false;
+        emit stateChanged(); emit capabilitiesChanged(); return;
     }
     _features = s.value("features").toObject().toVariantMap();
     _capabilities = s.value("capabilities").toObject();
+    _localAdapterAddress = s.value("localAdapterAddress").toString();
+    _playbackRightSlot = s.value("playbackRightSlot").toInt(0);
+    _peripheralListLoaded = s.value("peripheralListLoaded").toBool();
+    _peripheralDevices = s.value("peripheralDevices").toArray().toVariantList();
     auto valid = [&s](const char* feature) {
         return s.value("features").toObject().value(feature).toObject().value("availability").toString() == "valid";
     };
@@ -159,7 +168,19 @@ bool DeviceCenterController::hasSpeakToChat() const { return _capabilities.value
 
 bool DeviceCenterController::hasAdaptiveVolume() const { return _capabilities.value("adaptiveVolume").toBool(); }
 
+bool DeviceCenterController::hasPeripheralManagement() const { return _capabilities.value("peripheralManagement").toBool(); }
+
+bool DeviceCenterController::hasSourceSwitch() const { return _capabilities.value("sourceSwitch").toBool(); }
+
 QVariantList DeviceCenterController::pairedDevices() const { return _pairedDevices; }
+
+QVariantList DeviceCenterController::peripheralDevices() const { return _peripheralDevices; }
+
+QString DeviceCenterController::localAdapterAddress() const { return _localAdapterAddress; }
+
+int DeviceCenterController::playbackRightSlot() const { return _playbackRightSlot; }
+
+bool DeviceCenterController::peripheralListLoaded() const { return _peripheralListLoaded; }
 
 void DeviceCenterController::setAnc(bool enabled) { _send("anc", {{"enabled",enabled}}); }
 void DeviceCenterController::setAmbient(int level, bool voice) {
@@ -180,6 +201,13 @@ void DeviceCenterController::connectDevice(const QString& address, const QString
 void DeviceCenterController::disconnectDevice() { _send("disconnect"); }
 void DeviceCenterController::refreshDiscoveredDevices() {
     QMetaObject::invokeMethod(_backend, &DeviceBackend::discover, Qt::QueuedConnection);
+}
+void DeviceCenterController::refreshPeripheralDevices() { _send("peripheralRefresh"); }
+void DeviceCenterController::peripheralConnect(const QString& address) { _send("peripheralConnect", {{"address",address}}); }
+void DeviceCenterController::peripheralDisconnect(const QString& address) { _send("peripheralDisconnect", {{"address",address}}); }
+void DeviceCenterController::switchPeripheralPlayback(const QString& address) { _send("peripheralSwitchPlayback", {{"address",address}}); }
+void DeviceCenterController::switchToPeripheral(const QString& address, const QString& replace) {
+    _send("peripheralSwitch", {{"address",address},{"replace",replace}});
 }
 
 bool DeviceCenterController::autostart() const {

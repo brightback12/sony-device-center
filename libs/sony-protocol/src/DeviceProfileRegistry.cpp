@@ -292,7 +292,8 @@ SonyModel DeviceProfileRegistry::identifyModel(std::string_view deviceName) noex
     if (upper.find("WH-CH720N") != std::string::npos || upper.find("CH720N") != std::string::npos) {
         return SonyModel::WHCH720N;
     }
-    if (upper.find("ULT WEAR") != std::string::npos || upper.find("WH-ULT900N") != std::string::npos || upper.find("ULT900N") != std::string::npos) {
+    if (upper.find("ULT WEAR") != std::string::npos || upper.find("WH-ULT900N") != std::string::npos ||
+        upper.find("ULT900N") != std::string::npos || upper.find("SONY ULT") != std::string::npos) {
         return SonyModel::ULTWear;
     }
     if (upper.find("LINKBUDS S") != std::string::npos || upper.find("WF-LS900N") != std::string::npos || upper.find("LS900N") != std::string::npos) {

@@ -6,6 +6,7 @@
 #include "sony/transport/ITransport.h"
 #include "sony/transport/SonyError.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -47,6 +48,23 @@ public:
         int retSubtype = -1,
         std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
 
+    // Type-aware variant: only frames on `expectedType` can satisfy the request.
+    SonyFrame sendAndAwaitResponse(
+        const SonyFrame& request,
+        DataType expectedType,
+        uint8_t retOpcode,
+        int retSubtype = -1,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
+
+    // Await a matching frame without sending anything. Frames already buffered
+    // between requests are consumed first; non-matching frames stay queued and
+    // continue to reach notification callbacks.
+    SonyFrame awaitFrame(
+        DataType expectedType,
+        uint8_t opcode,
+        int retSubtype = -1,
+        std::chrono::milliseconds timeout = std::chrono::milliseconds(2000));
+
     // Register a callback for unsolicited notifications
     void onNotification(NotificationCallback callback);
 
@@ -84,6 +102,7 @@ private:
 
     // Request/Response matching state
     struct PendingRequest {
+        DataType expectedType{DataType::DataMdr};
         uint8_t expectedOpcode{0};
         int expectedSubtype{-1};
         bool hasResponse{false};
@@ -102,8 +121,8 @@ private:
 
     std::vector<NotificationCallback> _notificationCallbacks;
 
-    // Last seen incoming sequence for duplicate detection
-    std::optional<uint8_t> _lastSeenDataSeq;
+    // Last seen incoming sequence per data frame type (DataMdr, DataMdrNo2).
+    std::array<std::optional<uint8_t>, 2> _lastSeenDataSeq;
 };
 
 } // namespace sony::protocol

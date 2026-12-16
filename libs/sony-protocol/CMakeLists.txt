@@ -7,6 +7,7 @@ add_library(sony-protocol
     src/SonyProtocolSession.cpp
     src/ProtocolV1.cpp
     src/ProtocolV2.cpp
+    src/ProtocolV2Table2.cpp
     src/DeviceProfileRegistry.cpp
     src/CapabilityCache.cpp
     src/CapabilityDiscovery.cpp

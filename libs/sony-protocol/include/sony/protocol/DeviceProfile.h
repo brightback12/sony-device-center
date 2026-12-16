@@ -65,6 +65,12 @@ struct DeviceCapabilities
     bool wearSensor = false;
 
     bool multipoint = false;
+
+    // Runtime capability flags discovered from the MDR v2 handshake and the
+    // Table 2 support-function exchange; static profiles leave these false.
+    bool table2 = false;
+    bool peripheralManagement = false;
+    bool sourceSwitch = false;
 };
 
 struct DeviceProfile

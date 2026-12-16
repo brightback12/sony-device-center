@@ -3,6 +3,7 @@
 #include "sony/transport/ITransport.h"
 #include "sony/transport/IDeviceDiscovery.h"
 #include <memory>
+#include <string>
 
 namespace sony::transport {
 
@@ -15,5 +16,12 @@ std::unique_ptr<ITransport> createPlatformTransport();
 /// It lists paired and connected devices, and SonyDeviceDiscovery keeps only
 /// the devices with a Sony address prefix or a Sony name.
 std::unique_ptr<IDeviceDiscovery> createPlatformDiscovery();
+
+/// Returns this computer's local Bluetooth adapter address in uppercase
+/// AA:BB:CC:DD:EE:FF form, or an empty string when it cannot be determined
+/// (unsupported platform, no radio, or query failure). Used to label the
+/// "This PC" row in the headphone's paired-device list and to refuse
+/// disconnecting the link the application is controlling.
+std::string localAdapterAddress();
 
 } // namespace sony::transport

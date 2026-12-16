@@ -45,6 +45,7 @@ add_executable(sony-protocol-tests
     protocol/SonyProtocolSessionTests.cpp
     protocol/ProtocolV1Tests.cpp
     protocol/ProtocolV2Tests.cpp
+    protocol/ProtocolV2Table2Tests.cpp
     protocol/DeviceProfileTests.cpp
     protocol/CapabilityDiscoveryTests.cpp
     protocol/DeviceStateTests.cpp
@@ -84,6 +85,7 @@ add_executable(sony-core-tests
     core/IpcProtocolTests.cpp
     core/ReliabilityTests.cpp
     core/ProtocolSafetyTests.cpp
+    core/PeripheralSwitchTests.cpp
 )
 target_compile_features(sony-core-tests PRIVATE cxx_std_20)
 target_link_libraries(sony-core-tests PRIVATE Catch2::Catch2WithMain Threads::Threads sony-transport sony-protocol sony-core)

@@ -33,14 +33,68 @@ ProtocolV2::ProtocolV2(SonyProtocolSession& session, bool tenBandEqualizer, Nois
 
 void ProtocolV2::initDevice() {
     // V2 handshake init: 0x00 0x00 -> RET 0x01
+    // Reply: 01 00 <protocolVersion u32 BE> <table1 EnableDisable> <table2 EnableDisable>
+    // EnableDisable 0x00 means enabled/supported.
+    _table2Supported = false;
+    _table2.reset();
     try {
-        _session.sendAndAwaitResponse(
+        const auto resp = _session.sendAndAwaitResponse(
             SonyFrame{ .type = DataType::DataMdr, .payload = {0x00, 0x00} },
             0x01,
             -1,
             std::chrono::milliseconds(1000)
         );
+        if (resp.payload.size() >= 8 &&
+            resp.payload[0] == 0x01 &&
+            resp.payload[1] == 0x00) {
+            _table2Supported = resp.payload[7] == 0x00;
+        }
     } catch (const SonyException&) {}
+
+    if (!_table2Supported) {
+        return;
+    }
+    try {
+        _table2 = std::make_unique<ProtocolV2Table2>(_session);
+        _table2->initialize(std::chrono::milliseconds(1500));
+    } catch (const SonyException&) {
+        _table2.reset();
+    }
+}
+
+bool ProtocolV2::table2Supported() const noexcept {
+    return _table2Supported;
+}
+
+Table2Capabilities ProtocolV2::table2Capabilities() const {
+    if (!_table2) {
+        return {};
+    }
+    return _table2->capabilities();
+}
+
+ProtocolV2Table2& ProtocolV2::_requireTable2() {
+    if (!_table2) {
+        throw SonyException(SonyErrorCode::Unsupported,
+                            "Table 2 device management is not supported by this device");
+    }
+    return *_table2;
+}
+
+PeripheralList ProtocolV2::getPeripheralDevices() {
+    return _requireTable2().getPeripheralList();
+}
+
+PeripheralActionResult ProtocolV2::connectPeripheral(const std::string& address) {
+    return _requireTable2().connectDevice(address);
+}
+
+PeripheralActionResult ProtocolV2::disconnectPeripheral(const std::string& address) {
+    return _requireTable2().disconnectDevice(address);
+}
+
+SourceSwitchResult ProtocolV2::switchPeripheralPlayback(const std::string& address) {
+    return _requireTable2().switchPlayback(address);
 }
 
 BatteryState ProtocolV2::getBattery() {

@@ -27,4 +27,8 @@ struct DeviceStateChanged {
     DeviceStateSnapshot state;
 };
 
+struct PeripheralListChanged {
+    PeripheralList list;
+};
+
 } // namespace sony::protocol

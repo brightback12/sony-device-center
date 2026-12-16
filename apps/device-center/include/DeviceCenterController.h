@@ -52,8 +52,14 @@ class DeviceCenterController : public QObject {
     Q_PROPERTY(bool hasDsee READ hasDsee NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool hasSpeakToChat READ hasSpeakToChat NOTIFY capabilitiesChanged)
     Q_PROPERTY(bool hasAdaptiveVolume READ hasAdaptiveVolume NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool hasPeripheralManagement READ hasPeripheralManagement NOTIFY capabilitiesChanged)
+    Q_PROPERTY(bool hasSourceSwitch READ hasSourceSwitch NOTIFY capabilitiesChanged)
 
     Q_PROPERTY(QVariantList pairedDevices READ pairedDevices NOTIFY pairedDevicesChanged)
+    Q_PROPERTY(QVariantList peripheralDevices READ peripheralDevices NOTIFY stateChanged)
+    Q_PROPERTY(QString localAdapterAddress READ localAdapterAddress NOTIFY stateChanged)
+    Q_PROPERTY(int playbackRightSlot READ playbackRightSlot NOTIFY stateChanged)
+    Q_PROPERTY(bool peripheralListLoaded READ peripheralListLoaded NOTIFY stateChanged)
 
     Q_PROPERTY(bool autostart READ autostart WRITE setAutostart NOTIFY autostartChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
@@ -99,8 +105,14 @@ public:
     [[nodiscard]] bool hasDsee() const;
     [[nodiscard]] bool hasSpeakToChat() const;
     [[nodiscard]] bool hasAdaptiveVolume() const;
+    [[nodiscard]] bool hasPeripheralManagement() const;
+    [[nodiscard]] bool hasSourceSwitch() const;
 
     [[nodiscard]] QVariantList pairedDevices() const;
+    [[nodiscard]] QVariantList peripheralDevices() const;
+    [[nodiscard]] QString localAdapterAddress() const;
+    [[nodiscard]] int playbackRightSlot() const;
+    [[nodiscard]] bool peripheralListLoaded() const;
 
     [[nodiscard]] bool autostart() const;
     [[nodiscard]] QString appVersion() const;
@@ -125,6 +137,11 @@ public:
     Q_INVOKABLE void connectDevice(const QString& address, const QString& name = "");
     Q_INVOKABLE void disconnectDevice();
     Q_INVOKABLE void refreshDiscoveredDevices();
+    Q_INVOKABLE void refreshPeripheralDevices();
+    Q_INVOKABLE void peripheralConnect(const QString& address);
+    Q_INVOKABLE void peripheralDisconnect(const QString& address);
+    Q_INVOKABLE void switchPeripheralPlayback(const QString& address);
+    Q_INVOKABLE void switchToPeripheral(const QString& address, const QString& replace = "");
 
 signals:
     void stateChanged();
@@ -165,6 +182,10 @@ private:
     bool _adaptiveVolume{false};
     int _autoPowerOff{0};
     QVariantList _pairedDevices;
+    QVariantList _peripheralDevices;
+    QString _localAdapterAddress;
+    int _playbackRightSlot{0};
+    bool _peripheralListLoaded{false};
     QString _currentLanguage{"en"};
 
 };
